@@ -39,6 +39,14 @@ struct Args {
     #[arg(long, env = "POCKET_HUB_NO_BEACONS", value_parser = clap::builder::BoolishValueParser::new())]
     no_beacons: bool,
 
+    /// Disable watching USB-C Serial/JTAG ports for M5Stack Tab5 devices.
+    #[arg(long, env = "POCKET_HUB_NO_USB", value_parser = clap::builder::BoolishValueParser::new())]
+    no_usb: bool,
+
+    /// Watch specific USB-C serial device paths instead of passive auto-discovery (repeatable).
+    #[arg(long = "usb-port", value_name = "PATH")]
+    usb_ports: Vec<PathBuf>,
+
     /// The Hub's name when its home is new (default: this computer's name). A home that has its identity keeps its name.
     #[arg(long, value_name = "NAME", env = "POCKET_HUB_NAME")]
     name: Option<String>,
@@ -137,6 +145,8 @@ fn main() -> ExitCode {
     let mut options = Options::new(&home);
     options.link_port = args.link_port;
     options.beacons = !args.no_beacons;
+    options.usb = !args.no_usb;
+    options.usb_ports = args.usb_ports;
     options.bun = args.bun;
     options.name = match args.name.as_deref().map(str::trim) {
         Some(name) if name.is_empty() || pocket_link::text::encoded_bytes(name) > pocket_link::consts::NAME_BYTES => {

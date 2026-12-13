@@ -626,11 +626,40 @@ fn a_started_core_holds_no_descriptor_of_its_client() {
     unsafe { libc::close(150) };
     assert_eq!(status.status, 0, "{}", status.stderr);
     // The core holds its home's lock file: that names its pid.
-    let pid = Command::new("lsof").arg("-t").arg(home.path().join("hubd.lock")).output().unwrap();
-    let pid = String::from_utf8_lossy(&pid.stdout).lines().next().expect("the core holds its lock").trim().to_owned();
-    let open = Command::new("lsof").args(["-n", "-P", "-Fn", "-p", &pid]).output().unwrap();
-    let open = String::from_utf8_lossy(&open.stdout);
-    assert!(open.contains("hubd.lock"), "lsof lists the core's files: {open}");
+    let lock = home.path().join("hubd.lock");
+    #[cfg(target_os = "linux")]
+    let open = {
+        let lock_canon = std::fs::canonicalize(&lock).unwrap_or(lock.clone());
+        let mut found = None;
+        for entry in std::fs::read_dir("/proc").unwrap().flatten() {
+            let name = entry.file_name();
+            let Some(pid) = name.to_str().filter(|s| s.bytes().all(|b| b.is_ascii_digit())) else { continue };
+            let Ok(fds) = std::fs::read_dir(entry.path().join("fd")) else { continue };
+            let mut paths = Vec::new();
+            let mut has_lock = false;
+            for fd in fds.flatten() {
+                if let Ok(target) = std::fs::read_link(fd.path()) {
+                    if target == lock_canon {
+                        has_lock = true;
+                    }
+                    paths.push(target.display().to_string());
+                }
+            }
+            if has_lock {
+                found = Some(format!("pid={pid}\n{}", paths.join("\n")));
+                break;
+            }
+        }
+        found.expect("the core holds its lock")
+    };
+    #[cfg(not(target_os = "linux"))]
+    let open = {
+        let pid = Command::new("lsof").arg("-t").arg(&lock).output().unwrap();
+        let pid = String::from_utf8_lossy(&pid.stdout).lines().next().expect("the core holds its lock").trim().to_owned();
+        let open = Command::new("lsof").args(["-n", "-P", "-Fn", "-p", &pid]).output().unwrap();
+        String::from_utf8_lossy(&open.stdout).into_owned()
+    };
+    assert!(open.contains("hubd.lock"), "core's open files list hubd.lock: {open}");
     assert!(!open.contains("leak-marker"), "the core holds its client's descriptor: {open}");
     drop(file);
     shutdown(home.path());
