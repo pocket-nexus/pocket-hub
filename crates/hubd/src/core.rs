@@ -30,7 +30,7 @@ use tokio::task::JoinHandle;
 
 use crate::host::DaemonHost;
 use crate::program::Releases;
-use crate::{Options, StartError, VERSION, map, sdk, server};
+use crate::{Options, StartError, VERSION, map, sdk, server, usb};
 
 /// Screenshots kept in `<home>/cache/screenshots`.
 pub const KEPT_SCREENSHOTS: usize = 50;
@@ -200,6 +200,10 @@ impl Core {
         let offer = core.link_catalog.start();
         let store_pump = tokio::spawn(store_pump(core.clone(), store_events));
         core.tasks.lock().unwrap().extend([pump, accept, offer, store_pump]);
+        if core.options.usb {
+            let usb_task = tokio::spawn(usb::watch(core.store.clone(), link_port, core.options.usb_ports.clone(), core.shutdown_tx.subscribe()));
+            core.tasks.lock().unwrap().push(usb_task);
+        }
         tracing::info!(home = %core.home.display(), socket = %core.socket.display(), link_port, version = VERSION, "Pocket Hub core started");
         Ok(core)
     }
@@ -447,6 +451,7 @@ impl Core {
         if self.shutting_down.swap(true, Ordering::SeqCst) {
             return;
         }
+        let _ = self.shutdown_tx.send(true);
         tracing::info!("Pocket Hub core shutting down");
         self.endpoint.shutdown().await;
         self.supervisor.shutdown().await;

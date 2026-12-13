@@ -22,6 +22,7 @@ pub mod map;
 mod program;
 pub mod sdk;
 mod server;
+pub mod usb;
 
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
@@ -43,6 +44,10 @@ pub struct Options {
     pub link_port: Option<u16>,
     /// Send beacons (link specification §2.2).
     pub beacons: bool,
+    /// Watch USB-C Serial/JTAG ports for Tab5 devices (M5Stack Tab5 `usb_link.c`).
+    pub usb: bool,
+    /// Explicit USB serial device paths instead of passive auto-discovery.
+    pub usb_ports: Vec<PathBuf>,
     /// An existing Bun instead of the one Hub downloads.
     pub bun: Option<PathBuf>,
     /// Where `{"release":"latest"}` comes from instead of Pocket Shell's
@@ -86,6 +91,8 @@ impl Options {
             home: home.into(),
             link_port: None,
             beacons: true,
+            usb: false,
+            usb_ports: Vec::new(),
             bun: None,
             shell_source: None,
             program_look_interval: Duration::from_secs(6 * 60 * 60),
