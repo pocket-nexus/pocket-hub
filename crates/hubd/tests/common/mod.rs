@@ -21,7 +21,7 @@ pub const WAIT: Duration = Duration::from_secs(10);
 
 /// A home under /tmp: short enough for its socket path.
 pub fn temp_home() -> tempfile::TempDir {
-    tempfile::Builder::new().prefix("phd").tempdir_in("/tmp").expect("a temporary home")
+    tempfile::Builder::new().prefix("ph d").tempdir_in("/tmp").expect("a temporary home")
 }
 
 pub fn bun() -> PathBuf {

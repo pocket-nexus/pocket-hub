@@ -31,7 +31,7 @@ fn bun() -> String {
 }
 
 fn home() -> tempfile::TempDir {
-    tempfile::Builder::new().prefix("phc").tempdir_in("/tmp").unwrap()
+    tempfile::Builder::new().prefix("ph c").tempdir_in("/tmp").unwrap()
 }
 
 struct Run {
