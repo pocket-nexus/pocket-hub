@@ -13,9 +13,9 @@ use std::time::Duration;
 
 use pocket_hub_services::{BunRuntime, Hosts, RuntimeError, SourceError, ToolError, fetch_repository, private_dir, random_hex, run_bun};
 
-pub const SHELL_COMMIT: &str = "d8f4ef9609e7990bdb094dff59ce6628d3a5cafc";
+pub const SHELL_COMMIT: &str = "b6fccf24fa75f82576e22c284edd52a4af89c574";
 /// `vendor/pocketjs` of `SHELL_COMMIT`: an archive leaves submodules out.
-pub const POCKETJS_COMMIT: &str = "425b789c8603420b1a1b0941c264d84127e2e7d3";
+pub const POCKETJS_COMMIT: &str = "ff51e598a96e49518079942ed1eca4825fa45d8d";
 
 const INSTALL_LIMIT: Duration = Duration::from_secs(300);
 
