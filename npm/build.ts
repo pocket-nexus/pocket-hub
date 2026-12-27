@@ -5,8 +5,9 @@
 //   bun npm/build.ts darwin-arm64 linux-x64   these
 //   bun npm/build.ts --launcher               the launcher alone
 //
-// Writes `npm/dist/<name>-<version>.tgz`. A macOS program is built with cargo
-// on a Mac; a Linux one with cargo-zigbuild, linked statically with musl.
+// Writes `npm/dist/<name>-<version>.tgz`. A macOS program is built on a Mac. A
+// Linux one is linked statically with musl: with musl-gcc (musl-tools) on a
+// Linux of its architecture, with cargo-zigbuild from anywhere else.
 
 import { $ } from "bun";
 import { chmod, copyFile, mkdir, rm } from "node:fs/promises";
@@ -40,7 +41,7 @@ async function pack(name: string, manifest: object, files: { from: string; to: s
 
 async function platform(name: string) {
   const { target, os, cpu } = PLATFORMS[name];
-  const build = os === "linux" ? "zigbuild" : "build";
+  const build = os === "linux" && name !== `${process.platform}-${process.arch}` ? "zigbuild" : "build";
   await $`cargo ${build} --release --locked -p pocket-hubd -p pocket-hub-cli --target ${target}`.cwd(root);
   const programs = ["pocket-hub", "pocket-hubd"].map((program) => ({ from: join(root, "target", target, "release", program), to: `bin/${program}`, run: true }));
   await pack(`@pocketjs/hub-${name}`, { description: `Pocket Hub's programs for ${name}. Install pocket-hub, which brings them.`, os: [os], cpu: [cpu] }, programs);

@@ -31,7 +31,8 @@ jobs:
       matrix:
         include:
           - { runner: macos-15, platforms: "darwin-arm64 darwin-x64" }
-          - { runner: ubuntu-latest, platforms: "linux-x64 linux-arm64" }
+          - { runner: ubuntu-24.04, platforms: linux-x64 }
+          - { runner: ubuntu-24.04-arm, platforms: linux-arm64 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:
@@ -42,13 +43,10 @@ jobs:
         with:
           bun-version: "1.4.2"
       - name: Rust targets
-        run: rustup toolchain install stable --profile minimal --target ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || 'x86_64-unknown-linux-musl,aarch64-unknown-linux-musl' }}
-      - name: Zig, the C compiler and linker of the static Linux builds
+        run: rustup toolchain install stable --profile minimal --target "${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || (runner.arch == 'ARM64' && 'aarch64-unknown-linux-musl' || 'x86_64-unknown-linux-musl') }}"
+      - name: musl-gcc, for the static Linux builds
         if: runner.os == 'Linux'
-        run: |
-          python3 -m venv "$RUNNER_TEMP/zig"
-          "$RUNNER_TEMP/zig/bin/pip" install ziglang==0.14.1 cargo-zigbuild==0.23.0
-          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
       - run: bun npm/build.ts --launcher ${{ matrix.platforms }}
       - run: bun test ./npm/test
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

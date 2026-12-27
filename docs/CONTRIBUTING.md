@@ -221,7 +221,8 @@ Changes go through a pull request named with
 ## Releasing
 
 **The npm packages** are built by `.github/workflows/npm.yml`, on a Mac for
-macOS and with cargo-zigbuild for Linux (statically, with musl). A pull request
+macOS and on a Linux of each architecture (statically, with musl; from a Mac
+`npm/build.ts` uses cargo-zigbuild). A pull request
 that touches them gets the build and the test; a tag `v<version>` also publishes
 `@pocketjs/hub-<platform>` and then `pocket-hub`. npm's Trusted Publishing lets
 the workflow publish, so no token is kept: each package names this repository
