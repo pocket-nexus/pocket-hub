@@ -26,6 +26,9 @@
 //!   override. A connection to an override's private address therefore lives
 //!   only in an override pool, and a public lookup of any name only ever
 //!   produces a connection in a public pool.
+//! - **This computer's services apart from every host** (`services.rs`). A
+//!   service's client speaks to one Unix socket whatever the URL, and only
+//!   `services::open` asks for it.
 //! - **Per proxy plan.** The public clients are made for one `ProxyPlan`
 //!   (the settings read for the request, proxies pinned to their address).
 //!   A request whose plan differs drops every public client made under the
@@ -70,6 +73,7 @@
 //! here could not show cancellation and backpressure on it.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -100,6 +104,8 @@ struct Table {
     public: HashMap<String, Entry>,
     /// By applet: the override hosts.
     overrides: HashMap<String, Entry>,
+    /// By applet and socket: this computer's services.
+    services: HashMap<String, Entry>,
 }
 
 /// A provider's clients (module comment).
@@ -136,6 +142,14 @@ impl Clients {
     pub(crate) fn overrides(&self, config: &NetConfig, app: &str) -> Result<reqwest::Client, NetError> {
         let mut table = self.table.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         take(&mut table.overrides, app, || override_client(config))
+    }
+
+    /// The client of `app` for the service process that answers on `socket`.
+    /// Each start of a service has a socket of its own, so no connection
+    /// outlives the process it was made to.
+    pub(crate) fn service(&self, config: &NetConfig, app: &str, socket: &Path) -> Result<reqwest::Client, NetError> {
+        let mut table = self.table.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        take(&mut table.services, &format!("{app}\n{}", socket.display()), || build(builder(config)?.unix_socket(socket)))
     }
 }
 

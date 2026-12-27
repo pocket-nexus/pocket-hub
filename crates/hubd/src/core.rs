@@ -2,7 +2,7 @@
 //!
 //! **Events and answers are ordered** (§1): every event a client may see is
 //! made and handed to the broadcast under `publication`, and the answers
-//! that read the same state (`devices.list`, `devices.get`, `daemons.list`)
+//! that read the same state (`devices.list`, `devices.get`, `services.list`)
 //! are made under it too. A client's writer sends every event already in its
 //! queue before it sends an answer, so an answer reflects every event written
 //! before it, and an event written after an answer is as new as the answer or
@@ -18,9 +18,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use pocket_hub_api::types::{self as api, Event};
 use pocket_hub_api::{methods, paths};
-use pocket_hub_applet_store::{AppletStore, LinkCatalog, LinkConfig, StoreConfig, StoreEvent};
+use pocket_hub_applet_store::{AppletStore, BuiltApplets, LinkCatalog, LinkConfig, StoreConfig, StoreEvent};
+use pocket_hub_applets::{Applets, Toolchain, ToolchainConfig};
 use pocket_hub_core::{Endpoint, EndpointConfig, HubEvent, TcpCarrier, Timing};
-use pocket_hub_daemons::{DaemonEvent, DaemonStatus, LogLine, Supervisor};
+use pocket_hub_services::{ServiceEvent, ServiceStatus, LogLine, Supervisor};
 use pocket_hub_setup::{DeviceFamily, ReleaseFetcher, ShellSource};
 use pocket_hub_store::Store;
 use serde_json::json;
@@ -28,7 +29,7 @@ use tokio::net::UnixListener;
 use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 
-use crate::host::DaemonHost;
+use crate::host::ServiceHost;
 use crate::program::Releases;
 use crate::{Options, StartError, VERSION, map, sdk, server, usb};
 
@@ -52,6 +53,8 @@ pub struct Core {
     /// install served from it (link specification §6.4).
     pub applets: Arc<AppletStore>,
     pub link_catalog: LinkCatalog,
+    /// The applets compiled from source (§3 Applets).
+    pub built: Arc<Applets>,
     pub started_at: i64,
     /// The TCP link port in use.
     pub link_port: u16,
@@ -70,6 +73,14 @@ pub struct Core {
     tasks: Mutex<Vec<JoinHandle<()>>>,
     /// Holds the home's lock file, flocked, for the process's life.
     _home_lock: File,
+}
+
+/// The device targets of the paired devices. One that has never linked has none.
+pub fn paired_targets(store: &Store) -> Vec<String> {
+    let mut targets: Vec<String> = store.devices().into_iter().map(|record| record.target).filter(|target| !target.is_empty()).collect();
+    targets.sort();
+    targets.dedup();
+    targets
 }
 
 pub fn epoch_ms() -> i64 {
@@ -117,12 +128,14 @@ impl Core {
         })?;
 
         let store = Arc::new(Store::open_named(home.join("store"), options.name.as_deref()).map_err(|error| StartError::Other(format!("Pocket Hub cannot open its store: {error}.")))?);
-        let sdk = sdk::materialize(&home).map_err(|error| StartError::Other(format!("Pocket Hub cannot write the daemon SDK into its home: {error}.")))?;
-        let mut config = pocket_hub_daemons::Config::new(&home, home.join("daemon.sock"));
+        let sdk = sdk::materialize(&home).map_err(|error| StartError::Other(format!("Pocket Hub cannot write the service SDK into its home: {error}.")))?;
+        let mut config = pocket_hub_services::Config::new(&home, home.join("service.sock"));
         config.bun_path = options.bun.clone();
         config.sdk = Some(sdk);
-        config.timings.idle_override = options.daemon_idle;
-        let supervisor = Arc::new(Supervisor::new(config).await.map_err(|error| StartError::Other(format!("Pocket Hub cannot start its daemon supervisor: {error}.")))?);
+        config.timings.idle_override = options.service_idle;
+        let supervisor = Arc::new(Supervisor::new(config).await.map_err(|error| StartError::Other(format!("Pocket Hub cannot start its service supervisor: {error}.")))?);
+
+        crate::bundled::install(&home, &supervisor).await;
 
         let endpoint_config = EndpointConfig { timing: Timing {
                 mutex_wait: options.mutex_wait,
@@ -133,25 +146,31 @@ impl Core {
             }, beacons: options.beacons, ..EndpointConfig::default() };
         // net.http (§6.5): Hub performs an applet's HTTP requests for a
         // device, under the destination policy, with the environment's or the
-        // system's proxy settings.
-        let net = pocket_hub_net::NetProvider::new(pocket_hub_net::NetConfig { overrides: options.net_overrides.clone(), ..pocket_hub_net::NetConfig::default() });
+        // system's proxy settings, and hands those for
+        // `https://companion.pocket/<name>/…` to the service of that name.
+        let net = pocket_hub_net::NetProvider::new(pocket_hub_net::NetConfig {
+            overrides: options.net_overrides.clone(),
+            services: Some(Arc::new(ServiceHost(supervisor.clone()))),
+            ..pocket_hub_net::NetConfig::default()
+        });
         // The applet store: its cache under the home, the packages of the
         // paired devices' targets kept ready for their store pages.
         let mut store_config = StoreConfig::new(&options.store_url, home.join("cache").join("store"));
         store_config.official_key = options.store_key.clone();
         let records = store.clone();
-        store_config.wanted_targets = Arc::new(move || {
-            let mut targets: Vec<String> = records.devices().into_iter().map(|record| record.target).filter(|target| !target.is_empty()).collect();
-            targets.sort();
-            targets.dedup();
-            targets
-        });
+        store_config.wanted_targets = Arc::new(move || paired_targets(&records));
         let applets = AppletStore::open(store_config).map_err(|error| StartError::Other(format!("Pocket Hub cannot start its applet store client: {error}.")))?;
-        let link_catalog = LinkCatalog::new(applets.clone(), LinkConfig::default());
+        let toolchain = Toolchain::new(&home, ToolchainConfig { bun: options.toolchain.as_ref().and(options.bun.clone()), checkout: options.toolchain.clone(), hosts: options.package_hosts.clone() });
+        let built = Applets::open(&home, toolchain, options.package_hosts.clone());
+        // A newer Hub brings a newer compiler: its packages replace the old.
+        for target in paired_targets(&store) {
+            built.compile_for(&target);
+        }
+        let link_catalog = LinkCatalog::new(applets.clone(), Some(built.clone()), LinkConfig::default());
         let endpoint = Endpoint::builder(store.clone())
             .config(endpoint_config)
             .listener(Box::new(carrier))
-            .channel_host(Arc::new(DaemonHost(supervisor.clone())))
+            .channel_host(Arc::new(ServiceHost(supervisor.clone())))
             .device_requests(Arc::new(net))
             .device_requests(Arc::new(link_catalog.clone()))
             .start();
@@ -165,8 +184,8 @@ impl Core {
         let store_events = applets.subscribe();
         let link_port = endpoint.ports().iter().find_map(|(_, port)| *port).unwrap_or(wanted);
         let hub_events = endpoint.subscribe();
-        let daemon_events = supervisor.subscribe();
-        let daemon_logs = supervisor.subscribe_logs();
+        let service_events = supervisor.subscribe();
+        let service_logs = supervisor.subscribe_logs();
 
         let listener = UnixListener::bind(&socket).map_err(|error| StartError::Other(format!("Pocket Hub cannot listen on {}: {error}.", socket.display())))?;
         fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).map_err(home_error)?;
@@ -182,6 +201,7 @@ impl Core {
             supervisor,
             applets,
             link_catalog,
+            built,
             started_at: epoch_ms(),
             link_port,
             bun_override_version,
@@ -195,11 +215,12 @@ impl Core {
             tasks: Mutex::new(Vec::new()),
             _home_lock: home_lock,
         });
-        let pump = tokio::spawn(pump(core.clone(), hub_events, daemon_events, daemon_logs));
+        let pump = tokio::spawn(pump(core.clone(), hub_events, service_events, service_logs));
         let accept = tokio::spawn(server::accept_loop(core.clone(), listener));
         let offer = core.link_catalog.start();
         let store_pump = tokio::spawn(store_pump(core.clone(), store_events));
-        core.tasks.lock().unwrap().extend([pump, accept, offer, store_pump]);
+        let built_pump = tokio::spawn(built_pump(core.clone()));
+        core.tasks.lock().unwrap().extend([pump, accept, offer, store_pump, built_pump]);
         if core.options.usb {
             let usb_task = tokio::spawn(usb::watch(core.store.clone(), link_port, core.options.usb_ports.clone(), core.shutdown_tx.subscribe()));
             core.tasks.lock().unwrap().push(usb_task);
@@ -212,7 +233,7 @@ impl Core {
         api::HubInfo { id: self.store.hub_id(), name: self.store.hub_name(), version: VERSION.to_owned() }
     }
 
-    /// The Bun version daemons run on: the configured Bun's own, else the pinned one.
+    /// The Bun version services run on: the configured Bun's own, else the pinned one.
     pub fn bun_version(&self) -> String {
         self.bun_override_version.clone().unwrap_or_else(|| self.supervisor.runtime().version().to_owned())
     }
@@ -320,26 +341,26 @@ impl Core {
         }
     }
 
-    pub fn daemon(&self, id: &str) -> Option<api::Daemon> {
+    pub fn service(&self, id: &str) -> Option<api::Service> {
         let status = self.supervisor.status(id)?;
-        Some(map::daemon(&status, self.supervisor.registry().get(id).as_ref()))
+        Some(map::service(&status, self.supervisor.registry().get(id).as_ref()))
     }
 
-    pub fn daemons(&self) -> Vec<api::Daemon> {
-        self.supervisor.statuses().iter().map(|status| map::daemon(status, self.supervisor.registry().get(&status.id).as_ref())).collect()
+    pub fn services(&self) -> Vec<api::Service> {
+        self.supervisor.statuses().iter().map(|status| map::service(status, self.supervisor.registry().get(&status.id).as_ref())).collect()
     }
 
-    /// `daemon.changed` with the daemon as it is now (`fallback` when it is
+    /// `service.changed` with the service as it is now (`fallback` when it is
     /// no longer known, as after a removal with its process still ending).
-    fn publish_daemon(&self, id: &str, fallback: Option<&DaemonStatus>) {
+    fn publish_service(&self, id: &str, fallback: Option<&ServiceStatus>) {
         let _guard = self.publication();
-        let daemon = self.daemon(id).or_else(|| fallback.map(|status| map::daemon(status, None)));
-        if let Some(daemon) = daemon {
-            self.publish(&Event::DaemonChanged { daemon });
+        let service = self.service(id).or_else(|| fallback.map(|status| map::service(status, None)));
+        if let Some(service) = service {
+            self.publish(&Event::ServiceChanged { service });
         }
     }
 
-    /// Every device, the pairing requests and every daemon again, after
+    /// Every device, the pairing requests and every service again, after
     /// events were lost to a full queue.
     pub fn resync(&self) {
         let _guard = self.publication();
@@ -347,8 +368,8 @@ impl Core {
             self.publish(&Event::DeviceChanged { device: Box::new(device) });
         }
         self.publish(&Event::PairingChanged { requests: self.pair_requests() });
-        for daemon in self.daemons() {
-            self.publish(&Event::DaemonChanged { daemon });
+        for service in self.services() {
+            self.publish(&Event::ServiceChanged { service });
         }
     }
 
@@ -445,7 +466,7 @@ impl Core {
         let _ = rx.wait_for(|stop| *stop).await;
     }
 
-    /// The links close with `going_away`, the daemons stop, then the socket
+    /// The links close with `going_away`, the services stop, then the socket
     /// goes. Runs once.
     pub async fn shutdown(&self) {
         if self.shutting_down.swap(true, Ordering::SeqCst) {
@@ -489,7 +510,7 @@ async fn futures_any(probes: impl Iterator<Item = impl std::future::Future<Outpu
 
 /// `<bun> --version`, for a Bun Hub did not download.
 fn reported_version(bun: &Path) -> Option<String> {
-    use pocket_hub_daemons::child::InheritNothing;
+    use pocket_hub_services::child::InheritNothing;
     let output = std::process::Command::new(bun).arg("--version").stdin(std::process::Stdio::null()).inherit_nothing().output().ok()?;
     let text = String::from_utf8(output.stdout).ok()?;
     (output.status.success() && !text.trim().is_empty()).then(|| text.trim().to_owned())
@@ -511,7 +532,7 @@ fn prune_cache(dir: &Path, keep: usize) {
 async fn pump(
     core: Arc<Core>,
     mut hub: broadcast::Receiver<HubEvent>,
-    mut daemons: broadcast::Receiver<DaemonEvent>,
+    mut services: broadcast::Receiver<ServiceEvent>,
     mut logs: broadcast::Receiver<LogLine>,
 ) {
     use broadcast::error::RecvError;
@@ -522,16 +543,16 @@ async fn pump(
                 Err(RecvError::Lagged(_)) => core.resync(),
                 Err(RecvError::Closed) => return,
             },
-            event = daemons.recv() => match event {
-                Ok(DaemonEvent::State(status)) => core.publish_daemon(&status.id.clone(), Some(&status)),
-                Ok(DaemonEvent::Installed(daemon)) => core.publish_daemon(&daemon.id, None),
-                Ok(DaemonEvent::Removed { id }) => core.publish(&Event::DaemonRemoved { id }),
+            event = services.recv() => match event {
+                Ok(ServiceEvent::State(status)) => core.publish_service(&status.id.clone(), Some(&status)),
+                Ok(ServiceEvent::Installed(service)) => core.publish_service(&service.id, None),
+                Ok(ServiceEvent::Removed { id }) => core.publish(&Event::ServiceRemoved { id }),
                 Err(RecvError::Lagged(_)) => core.resync(),
                 Err(RecvError::Closed) => return,
             },
             line = logs.recv() => match line {
-                Ok(line) => core.publish(&Event::DaemonLog { id: line.app.clone(), at: line.at, stream: map::log_stream(line.stream).to_owned(), text: line.text }),
-                Err(RecvError::Lagged(missed)) => tracing::warn!(missed, "daemon log lines were dropped from the control API"),
+                Ok(line) => core.publish(&Event::ServiceLog { id: line.app.clone(), at: line.at, stream: map::log_stream(line.stream).to_owned(), text: line.text }),
+                Err(RecvError::Lagged(missed)) => tracing::warn!(missed, "service log lines were dropped from the control API"),
                 Err(RecvError::Closed) => return,
             },
         }
@@ -553,6 +574,15 @@ async fn store_pump(core: Arc<Core>, mut events: broadcast::Receiver<StoreEvent>
             }
             Err(RecvError::Closed) => return,
         }
+    }
+}
+
+/// `applets.changed` for every change of the applets compiled from source.
+async fn built_pump(core: Arc<Core>) {
+    use broadcast::error::RecvError;
+    let mut events = core.built.subscribe();
+    while !matches!(events.recv().await, Err(RecvError::Closed)) {
+        core.publish(&Event::AppletsChanged {});
     }
 }
 

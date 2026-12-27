@@ -8,6 +8,7 @@
 //! - `fetch`: the policy at every hop, redirects, proxies, the body reader.
 //! - `clients`: the shared clients and connection reuse, and why reuse keeps the policy.
 //! - `proxy`: `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` and the system's settings.
+//! - `services`: `https://companion.pocket/<name>/…`, this computer's services.
 //! - `head`: `net.head` and its limits.
 //!
 //! `NetProvider` serves the `net.http` group through hub-core's
@@ -21,6 +22,7 @@ mod fetch;
 mod head;
 mod proxy;
 mod request;
+mod services;
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -33,10 +35,10 @@ use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
 
 pub use address::{AddressClass, classify};
-pub use fetch::SERVICE_HOST;
 pub use head::{HOP_BY_HOP, Head, response_headers};
 pub use proxy::{Proxies, ProxySettings};
 pub use request::{NetRequest, parse as parse_request};
+pub use services::{APPLET_HEADER, DEVICE_HEADER, SERVICE_HOST, ServiceAddress, ServiceError, Services};
 
 /// The error codes of `NET_ERROR` (`contracts/spec/net.ts`), and the codes
 /// every group uses that a `net.http` request can end with (§5.2).
@@ -163,11 +165,13 @@ pub struct NetConfig {
     pub user_agent: String,
     /// Default `SystemLookup`.
     pub lookup: Arc<dyn Lookup>,
+    /// What answers `https://companion.pocket/<name>/…`; None on a Hub that runs no services.
+    pub services: Option<Arc<dyn Services>>,
 }
 
 impl Default for NetConfig {
     fn default() -> Self {
-        Self { proxies: Proxies::from_environment(), overrides: Vec::new(), policy: Arc::new(PublicDestinations), extra_roots: Vec::new(), user_agent: "pocket-hub".into(), lookup: Arc::new(SystemLookup) }
+        Self { proxies: Proxies::from_environment(), overrides: Vec::new(), policy: Arc::new(PublicDestinations), extra_roots: Vec::new(), user_agent: "pocket-hub".into(), lookup: Arc::new(SystemLookup), services: None }
     }
 }
 
@@ -276,7 +280,7 @@ async fn serve(config: &NetConfig, clients: &clients::Clients, call: &mut Device
     // fetch, the redirects and the download under the device's credit.
     let deadline = tokio::time::Instant::now() + request.timeout;
     let opened = tokio::select! {
-        opened = fetch::open(config, clients, &request, Bytes::from(body)) => opened?,
+        opened = fetch::open(config, clients, &call.device, &request, Bytes::from(body)) => opened?,
         _ = tokio::time::sleep_until(deadline) => return Err(timed_out(&request)),
         cause = cancel.cancelled() => return Err(cancelled(cause)),
     };

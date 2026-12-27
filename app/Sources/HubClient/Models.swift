@@ -362,34 +362,40 @@ public struct AppletChannel: Codable, Sendable, Hashable {
     }
 }
 
-// MARK: - Daemon
+// MARK: - Service
 
-public struct DaemonState: OpenStringEnum {
+public struct ServiceState: OpenStringEnum {
     public var rawValue: String
     public init(rawValue: String) { self.rawValue = rawValue }
-    public static let stopped = DaemonState(rawValue: "stopped")
-    public static let starting = DaemonState(rawValue: "starting")
-    public static let running = DaemonState(rawValue: "running")
-    public static let stopping = DaemonState(rawValue: "stopping")
-    public static let failed = DaemonState(rawValue: "failed")
+    public static let stopped = ServiceState(rawValue: "stopped")
+    public static let starting = ServiceState(rawValue: "starting")
+    public static let running = ServiceState(rawValue: "running")
+    public static let stopping = ServiceState(rawValue: "stopping")
+    public static let failed = ServiceState(rawValue: "failed")
 }
 
-/// One installed daemon.
-public struct Daemon: Codable, Sendable, Hashable, Identifiable {
+/// One installed service.
+public struct Service: Codable, Sendable, Hashable, Identifiable {
     public var id: String
     public var version: String
-    public var state: DaemonState
+    /// The name in its address, `https://companion.pocket/<http>/`.
+    public var http: String?
+    /// It runs as long as Hub does.
+    public var resident: Bool
+    public var state: ServiceState
     public var pid: Int?
     public var since: EpochMilliseconds?
     public var channels: Int
-    public var lastExit: DaemonExit?
+    public var lastExit: ServiceExit?
     public var error: String?
 
-    public init(id: String, version: String, state: DaemonState, pid: Int? = nil, since: EpochMilliseconds? = nil,
-                channels: Int = 0, lastExit: DaemonExit? = nil, error: String? = nil)
+    public init(id: String, version: String, http: String? = nil, resident: Bool = false, state: ServiceState, pid: Int? = nil, since: EpochMilliseconds? = nil,
+                channels: Int = 0, lastExit: ServiceExit? = nil, error: String? = nil)
     {
         self.id = id
         self.version = version
+        self.http = http
+        self.resident = resident
         self.state = state
         self.pid = pid
         self.since = since
@@ -400,7 +406,7 @@ public struct Daemon: Codable, Sendable, Hashable, Identifiable {
 }
 
 /// `{code, signal, at}`: `code` an integer or null, `signal` a name such as `SIGTERM` or null.
-public struct DaemonExit: Codable, Sendable, Hashable {
+public struct ServiceExit: Codable, Sendable, Hashable {
     public var code: Int?
     public var signal: String?
     public var at: EpochMilliseconds
@@ -455,7 +461,7 @@ public struct HubStatus: Codable, Sendable, Hashable {
         public var port: Int?
     }
 
-    /// The Bun runtime the daemons run on. `version` is null while it is not installed.
+    /// The Bun runtime the services run on. `version` is null while it is not installed.
     public struct Bun: Codable, Sendable, Hashable {
         public var version: String?
         public var installed: Bool
@@ -925,18 +931,45 @@ public struct InstallReport: Codable, Sendable, Hashable {
     }
 }
 
-// MARK: - Daemons results
+// MARK: - Applets from source
 
-/// Progress of `daemons.install`: `{stage, message}`; `stage` is `runtime`
-/// while Hub downloads Bun for it, then `installing`.
-public struct DaemonInstallProgress: Codable, Sendable, Hashable {
+/// One applet Hub compiled from its source (CONTROL-API.md §2 Applet).
+public struct SourceApplet: Codable, Sendable, Hashable, Identifiable {
+    public var id: String
+    public var title: String
+    public var version: String
+    public var summary: String
+    public var source: String
+    public var installedAt: EpochMilliseconds
+    public var builds: [Build]
+
+    /// The applet for one device target: a package, or in `error` why there is none.
+    public struct Build: Codable, Sendable, Hashable {
+        public var target: String
+        public var at: EpochMilliseconds
+        public var package: String?
+        public var bytes: Int?
+        public var hash: String?
+        /// What the compiler left out.
+        public var note: String?
+        public var error: String?
+    }
+}
+
+// MARK: - Services results
+
+/// Progress of `applets.install` and `applets.update` (`stage` is `toolchain`,
+/// `fetching` or `compiling`) and of `services.install`: `{stage, message}`; `stage` is `runtime`
+/// while Hub downloads Bun for it, `fetching` while it downloads the package,
+/// then `installing`.
+public struct ServiceInstallProgress: Codable, Sendable, Hashable {
     public var stage: String
     public var message: String?
 }
 
-public struct DaemonLogLine: Codable, Sendable, Hashable {
+public struct ServiceLogLine: Codable, Sendable, Hashable {
     public var at: EpochMilliseconds
-    /// `stdout`, `stderr`, or `hub` for Hub's own lines about the daemon.
+    /// `stdout`, `stderr`, or `hub` for Hub's own lines about the service.
     public var stream: String
     public var text: String
 
@@ -947,11 +980,11 @@ public struct DaemonLogLine: Codable, Sendable, Hashable {
     }
 }
 
-public struct DaemonLogsResult: Codable, Sendable, Hashable {
-    public var lines: [DaemonLogLine]
+public struct ServiceLogsResult: Codable, Sendable, Hashable {
+    public var lines: [ServiceLogLine]
 }
 
-/// `daemons.runtime`: the Bun runtime the daemons run on.
+/// `services.runtime`: the Bun runtime the services run on.
 public struct BunRuntime: Codable, Sendable, Hashable {
     public var version: String?
     public var installed: Bool
@@ -964,7 +997,7 @@ public struct BunRuntime: Codable, Sendable, Hashable {
     }
 }
 
-/// Progress of `daemons.runtime` with `install`: `{done, total}`.
+/// Progress of `services.runtime` with `install`: `{done, total}`.
 public struct ByteProgress: Codable, Sendable, Hashable {
     public var done: Int64?
     public var total: Int64?

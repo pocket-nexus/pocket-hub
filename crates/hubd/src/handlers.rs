@@ -9,15 +9,16 @@ use bytes::Bytes;
 use pocket_hub_api::types::*;
 use pocket_hub_api::{ErrorKind, RpcError, methods};
 use pocket_hub_applet_store::{StoreError, is_update};
+use pocket_hub_applets::{BuildError, Stage};
 use pocket_hub_core::{DeviceHandle, LaunchTarget, OpError, Operation, family};
-use pocket_hub_daemons::{InstallError, StartError};
+use pocket_hub_services::{InstallError, Source, SourceError, StartError};
 use pocket_hub_setup::{DeviceFamily, DiscoverOptions, FTPD_PORT, InstallOptions, InstallTarget, InstalledProgram, InstalledPrograms, ReleaseError, ReleaseFetcher, ShellSource};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use crate::core::Core;
+use crate::core::{Core, paired_targets};
 use crate::server::{self, Client};
 use crate::{VERSION, map};
 
@@ -131,50 +132,70 @@ pub async fn dispatch(core: &Arc<Core>, client: &Client, id: &Value, method: &st
             ok(Empty {})
         }
 
-        methods::DAEMONS_LIST => {
+        methods::SERVICES_LIST => {
             let _guard = core.publication();
-            ok(DaemonList { daemons: core.daemons() })
+            ok(ServiceList { services: core.services() })
         }
-        methods::DAEMONS_INSTALL => daemon_install(core, params(method, value)?, &progress).await,
-        methods::DAEMONS_REMOVE => {
-            let p: DaemonRemoveParams = params(method, value)?;
-            let removed = core.supervisor.remove(&p.id, p.purge.unwrap_or(false)).await.map_err(|error| daemon_error(&p.id, format!("The daemon could not be removed: {error}.")))?;
+        methods::SERVICES_INSTALL => service_install(core, params(method, value)?, &progress).await,
+        methods::SERVICES_REMOVE => {
+            let p: ServiceRemoveParams = params(method, value)?;
+            let removed = core.supervisor.remove(&p.id, p.purge.unwrap_or(false)).await.map_err(|error| service_error(&p.id, format!("The service could not be removed: {error}.")))?;
             if !removed {
-                return Err(no_daemon(&p.id));
+                return Err(no_service(&p.id));
             }
             ok(Empty {})
         }
-        methods::DAEMONS_START => {
-            let p: DaemonIdParams = params(method, value)?;
+        methods::SERVICES_START => {
+            let p: ServiceIdParams = params(method, value)?;
             core.supervisor.start(&p.id).await.map_err(|error| start_error(&p.id, error))?;
-            daemon_now(core, &p.id)
+            service_now(core, &p.id)
         }
-        methods::DAEMONS_STOP => {
-            let p: DaemonIdParams = params(method, value)?;
+        methods::SERVICES_STOP => {
+            let p: ServiceIdParams = params(method, value)?;
             installed(core, &p.id)?;
             core.supervisor.stop(&p.id).await;
-            daemon_now(core, &p.id)
+            service_now(core, &p.id)
         }
-        methods::DAEMONS_RESTART => {
-            let p: DaemonIdParams = params(method, value)?;
+        methods::SERVICES_RESTART => {
+            let p: ServiceIdParams = params(method, value)?;
             installed(core, &p.id)?;
             core.supervisor.restart(&p.id).await.map_err(|error| start_error(&p.id, error))?;
-            daemon_now(core, &p.id)
+            service_now(core, &p.id)
         }
-        methods::DAEMONS_LOGS => {
-            let p: DaemonLogsParams = params(method, value)?;
+        methods::SERVICES_LOGS => {
+            let p: ServiceLogsParams = params(method, value)?;
             let lines = core.supervisor.logs(&p.id, None);
             if lines.is_empty() && core.supervisor.status(&p.id).is_none() {
-                return Err(no_daemon(&p.id));
+                return Err(no_service(&p.id));
             }
             let tail = p.tail.unwrap_or(200);
-            let lines = lines[lines.len().saturating_sub(tail)..].iter().map(map::daemon_log_line).collect();
-            ok(DaemonLogs { lines })
+            let lines = lines[lines.len().saturating_sub(tail)..].iter().map(map::service_log_line).collect();
+            ok(ServiceLogs { lines })
         }
-        methods::DAEMONS_RUNTIME => runtime(core, params(method, value)?, &progress).await,
+        methods::SERVICES_RUNTIME => runtime(core, params(method, value)?, &progress).await,
 
         methods::STORE_APPS => store_apps(core, params(method, value)?).await,
         methods::STORE_DETAILS => store_details(core, params(method, value)?).await,
+        methods::APPLETS_LIST => ok(AppletList { applets: core.built.list().iter().map(|applet| map::applet(core, applet)).collect() }),
+        methods::APPLETS_INSTALL => {
+            let p: AppletInstallParams = params(method, value)?;
+            applet_install(core, &p.source, p.targets, &progress).await
+        }
+        methods::APPLETS_UPDATE => {
+            let p: AppletIdParams = params(method, value)?;
+            let applet = core.built.get(&p.applet).ok_or_else(|| no_applet(&p.applet))?;
+            // The devices of now, and those it was compiled for by name.
+            let mut targets = paired_targets(&core.store);
+            targets.extend(applet.builds.into_keys());
+            targets.sort();
+            targets.dedup();
+            applet_install(core, &applet.source, Some(targets), &progress).await
+        }
+        methods::APPLETS_REMOVE => {
+            let p: AppletIdParams = params(method, value)?;
+            let removed = core.built.remove(&p.applet).await.map_err(|error| internal(format!("The applet {} could not be removed: {error}.", p.applet)))?;
+            if removed { ok(json!({})) } else { Err(no_applet(&p.applet)) }
+        }
         methods::STORE_SAMPLE => store_sample(core, params(method, value)?, &progress).await,
         methods::STORE_INSTALL => store_install(core, client, method, params(method, value)?, &progress).await,
         other => Err(RpcError::method_not_found(other)),
@@ -772,36 +793,36 @@ async fn pair_answer(core: &Arc<Core>, p: PairAnswerParams) -> Result<Value, Rpc
 }
 
 // ---------------------------------------------------------------------------
-// Daemons
+// Services
 // ---------------------------------------------------------------------------
 
-fn no_daemon(id: &str) -> RpcError {
-    RpcError::op(ErrorKind::NotFound, format!("No daemon {id} is installed."))
+fn no_service(id: &str) -> RpcError {
+    RpcError::op(ErrorKind::NotFound, format!("No service {id} is installed."))
 }
 
 fn installed(core: &Core, id: &str) -> Result<(), RpcError> {
-    core.supervisor.status(id).map(|_| ()).ok_or_else(|| no_daemon(id))
+    core.supervisor.status(id).map(|_| ()).ok_or_else(|| no_service(id))
 }
 
-fn daemon_now(core: &Core, id: &str) -> Result<Value, RpcError> {
-    ok(core.daemon(id).ok_or_else(|| no_daemon(id))?)
+fn service_now(core: &Core, id: &str) -> Result<Value, RpcError> {
+    ok(core.service(id).ok_or_else(|| no_service(id))?)
 }
 
-/// The error `daemon` for `id`.
-fn daemon_error(id: &str, message: impl Into<String>) -> RpcError {
+/// The error `service` for `id`.
+fn service_error(id: &str, message: impl Into<String>) -> RpcError {
     let id = id.to_owned();
-    RpcError::op(ErrorKind::Daemon, message).with(|data| data.id = Some(id))
+    RpcError::op(ErrorKind::Service, message).with(|data| data.id = Some(id))
 }
 
 fn start_error(id: &str, error: StartError) -> RpcError {
     match error {
-        StartError::NotInstalled(id) => no_daemon(&id),
-        StartError::Failed(why) => daemon_error(id, map::sentence(&format!("the daemon did not start: {why}"))),
+        StartError::NotInstalled(id) => no_service(&id),
+        StartError::Failed(why) => service_error(id, map::sentence(&format!("the service did not start: {why}"))),
     }
 }
 
 /// Downloads Bun when it is missing, with `{done, total}` going to `each`.
-async fn ensure_bun(core: &Core, mut each: impl FnMut(pocket_hub_daemons::Progress)) -> Result<PathBuf, RpcError> {
+async fn ensure_bun(core: &Core, mut each: impl FnMut(pocket_hub_services::Progress)) -> Result<PathBuf, RpcError> {
     let runtime = core.supervisor.runtime();
     if let Some(path) = runtime.available() {
         return Ok(path);
@@ -809,34 +830,73 @@ async fn ensure_bun(core: &Core, mut each: impl FnMut(pocket_hub_daemons::Progre
     runtime.ensure_with(&mut each).await.map_err(|error| internal(map::sentence(&format!("Bun could not be installed: {error}"))))
 }
 
-async fn daemon_install(core: &Core, p: DaemonPathParams, progress: &Progress<'_>) -> Result<Value, RpcError> {
-    let path = absolute(&p.path)?;
-    if !path.exists() {
+async fn service_install(core: &Core, p: ServiceInstallParams, progress: &Progress<'_>) -> Result<Value, RpcError> {
+    let from: Source = p.source.parse().map_err(|error: SourceError| invalid(map::sentence(&error.to_string())))?;
+    if let Source::Path(path) = &from
+        && !path.exists()
+    {
         return Err(RpcError::op(ErrorKind::NotFound, format!("There is nothing at {}.", path.display())));
     }
-    // A daemon runs on Bun: the first install downloads it.
+    // A service runs on Bun: the first install downloads it.
     let mut shown = None;
-    let source = path.display().to_string();
+    let source = from.to_string();
     ensure_bun(core, |step| {
         let message = match step.total {
             Some(total) if total > 0 => format!("Downloading Bun: {}%.", step.done * 100 / total),
             _ => format!("Downloading Bun: {} KiB.", step.done / 1024),
         };
         if shown.as_ref() != Some(&message) {
-            progress.send(DaemonInstallProgress { stage: "runtime".into(), message: message.clone() });
+            progress.send(ServiceInstallProgress { stage: "runtime".into(), message: message.clone() });
             shown = Some(message);
         }
     })
     .await
-    .map_err(|error| RpcError::op(ErrorKind::Daemon, error.message))?;
-    progress.send(DaemonInstallProgress { stage: "installing".into(), message: format!("Installing the daemon package {}.", path.display()) });
+    .map_err(|error| RpcError::op(ErrorKind::Service, error.message))?;
+    if from.is_remote() {
+        progress.send(ServiceInstallProgress { stage: "fetching".into(), message: format!("Fetching the service package {source}.") });
+    }
+    let package = from.fetch(&core.home, &core.options.package_hosts).await.map_err(|error| RpcError::op(ErrorKind::Service, map::sentence(&format!("The service package {source} could not be fetched: {error}"))))?;
+    progress.send(ServiceInstallProgress { stage: "installing".into(), message: format!("Installing the service package {source}.") });
     // A package that is not one is an unusable argument; a package that
-    // could not be installed (its dependencies, the disk) is the daemon's.
-    let report = core.supervisor.install(&path).await.map_err(|error| match error {
-        InstallError::Source(_) | InstallError::Archive(_) | InstallError::Manifest(_) => invalid(map::sentence(&error.to_string())),
-        other => RpcError::op(ErrorKind::Daemon, map::sentence(&format!("{source} could not be installed: {other}"))),
+    // could not be installed (its dependencies, the disk) is the service's.
+    let report = core.supervisor.install(package.path()).await.map_err(|error| match error {
+        InstallError::Source(_) | InstallError::Archive(_) | InstallError::Manifest(_) | InstallError::HttpNameTaken(..) => invalid(map::sentence(&format!("The service package {source} cannot be installed: {error}"))),
+        other => RpcError::op(ErrorKind::Service, map::sentence(&format!("The service package {source} could not be installed: {other}"))),
     })?;
-    daemon_now(core, &report.daemon.id)
+    service_now(core, &report.service.id)
+}
+
+fn no_applet(id: &str) -> RpcError {
+    RpcError::op(ErrorKind::NotFound, format!("No applet {id} is installed from source."))
+}
+
+/// `applets.install` and `applets.update`: the source fetched, compiled for
+/// each target and offered to its devices.
+async fn applet_install(core: &Core, source: &str, targets: Option<Vec<String>>, progress: &Progress<'_>) -> Result<Value, RpcError> {
+    let from: Source = source.parse().map_err(|error: SourceError| invalid(map::sentence(&error.to_string())))?;
+    if let Source::Path(path) = &from
+        && !path.exists()
+    {
+        return Err(RpcError::op(ErrorKind::NotFound, format!("There is nothing at {}.", path.display())));
+    }
+    let targets = targets.unwrap_or_else(|| paired_targets(&core.store));
+    let applet = core
+        .built
+        .install(&from, &targets, &mut |stage, message| {
+            let stage = match stage {
+                Stage::Toolchain => "toolchain",
+                Stage::Fetching => "fetching",
+                Stage::Compiling => "compiling",
+            };
+            progress.send(AppletInstallProgress { stage: stage.into(), message });
+        })
+        .await
+        .map_err(|error| match error {
+            BuildError::NoTargets => invalid("No device is paired, so Hub does not know what to compile the applet for. Pair one, or name a target."),
+            BuildError::NotAnApplet(..) | BuildError::Source(SourceError::Unknown(_) | SourceError::NoFolder(..)) => invalid(map::sentence(&error.to_string())),
+            other => RpcError::op(ErrorKind::Applet, map::sentence(&format!("The applet {from} could not be installed: {other}"))),
+        })?;
+    ok(map::applet(core, &applet))
 }
 
 async fn runtime(core: &Core, p: RuntimeParams, progress: &Progress<'_>) -> Result<Value, RpcError> {

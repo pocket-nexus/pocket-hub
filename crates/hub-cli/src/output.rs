@@ -105,6 +105,11 @@ pub struct Bar {
 }
 
 impl Bar {
+    /// Whether it is drawn: standard error is a terminal.
+    pub fn on(&self) -> bool {
+        self.on
+    }
+
     pub fn set(&self, done: u64, total: Option<u64>, phase: &str) {
         if !self.on {
             return;
@@ -141,15 +146,15 @@ fn local_time(ms: i64) -> String {
     format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec)
 }
 
-pub fn status(hub: &HubStatus, devices: &DeviceList, daemons: &DaemonList) -> Result<String, Failure> {
+pub fn status(hub: &HubStatus, devices: &DeviceList, services: &ServiceList) -> Result<String, Failure> {
     let carriers: Vec<String> = hub.carriers.iter().map(|c| match c.port {
         Some(port) => format!("{} port {port}", c.kind),
         None => c.kind.clone(),
     }).collect();
     let linked = devices.devices.iter().filter(|d| d.link.is_some()).count();
-    let running = daemons.daemons.iter().filter(|d| d.state == DaemonState::Running).count();
+    let running = services.services.iter().filter(|d| d.state == ServiceState::Running).count();
     Ok(format!(
-        "Pocket Hub \"{}\" ({}) {}\nHome:     {}\nStarted:  {}\nLink:     {}\nBun:      {} ({})\nDevices:  {} paired, {} linked\nDaemons:  {} installed, {} running",
+        "Pocket Hub \"{}\" ({}) {}\nHome:     {}\nStarted:  {}\nLink:     {}\nBun:      {} ({})\nDevices:  {} paired, {} linked\nServices: {} installed, {} running",
         hub.name,
         hub.id,
         hub.version,
@@ -160,7 +165,7 @@ pub fn status(hub: &HubStatus, devices: &DeviceList, daemons: &DaemonList) -> Re
         if hub.bun.installed { "installed" } else { "not installed" },
         devices.devices.len(),
         linked,
-        daemons.daemons.len(),
+        services.services.len(),
         running,
     ))
 }
@@ -343,21 +348,53 @@ pub fn store_details(details: &StoreDetails) -> String {
     lines.join("\n")
 }
 
-pub fn daemons(daemons: &[Daemon]) -> String {
-    if daemons.is_empty() {
-        return "No daemon is installed.".into();
+pub fn services(services: &[Service]) -> String {
+    if services.is_empty() {
+        return "No service is installed.".into();
     }
-    let rows = daemons
+    let rows = services
         .iter()
         .map(|d| {
             let state = match (&d.state, &d.error) {
-                (DaemonState::Failed, Some(error)) => format!("failed: {error}"),
+                (ServiceState::Failed, Some(error)) => format!("failed: {error}"),
                 (state, _) => serde_json::to_value(state).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default(),
             };
-            vec![d.id.clone(), d.version.clone(), state, d.pid.map(|p| p.to_string()).unwrap_or_else(|| "-".into()), d.channels.to_string()]
+            let state = if d.resident { format!("{state}, resident") } else { state };
+            vec![d.id.clone(), d.version.clone(), d.http.clone().unwrap_or_else(|| "-".into()), d.pid.map(|p| p.to_string()).unwrap_or_else(|| "-".into()), d.channels.to_string(), state]
         })
         .collect();
-    table(&["ID", "VERSION", "STATE", "PID", "CHANNELS"], rows)
+    table(&["ID", "VERSION", "ADDRESS", "PID", "CHANNELS", "STATE"], rows)
+}
+
+pub fn applets(applets: &[Applet]) -> String {
+    if applets.is_empty() {
+        return "No applet is installed from source.".into();
+    }
+    let rows = applets
+        .iter()
+        .flat_map(|applet| {
+            applet.builds.iter().map(move |build| {
+                let state = match &build.error {
+                    Some(error) => format!("failed: {}", error.lines().next().unwrap_or_default()),
+                    None => build.note.clone().unwrap_or_else(|| "ready".into()),
+                };
+                vec![applet.id.clone(), applet.version.clone(), build.target.clone(), build.bytes.map(size).unwrap_or_else(|| "-".into()), state, applet.source.clone()]
+            })
+        })
+        .collect();
+    table(&["ID", "VERSION", "TARGET", "SIZE", "STATE", "SOURCE"], rows)
+}
+
+/// What an install left: a line per device target.
+pub fn installed_applet(applet: &Applet) -> String {
+    let mut lines = vec![format!("Installed {} {} ({}).", applet.title, applet.version, applet.id)];
+    for build in &applet.builds {
+        lines.push(match (&build.error, &build.note) {
+            (Some(error), _) => format!("  {}: no package: {error}", build.target),
+            (None, note) => format!("  {}: {}, offered on the device's Hub page{}", build.target, size(build.bytes.unwrap_or(0)), note.as_ref().map(|note| format!(". {note}")).unwrap_or_default()),
+        });
+    }
+    lines.join("\n")
 }
 
 /// A free-form object (a device's runtime status) as `key: value` lines.
@@ -408,16 +445,16 @@ pub fn event_line(event: &Value) -> String {
             Ok(requests) => format!("pairing: {} ask(s) to be paired", requests.iter().map(|r| format!("{} {} ({})", r.device, r.name, r.address)).collect::<Vec<_>>().join(", ")),
             Err(_) => format!("pairing.changed {}", event["requests"]),
         },
-        "daemon.changed" => match serde_json::from_value::<Daemon>(event["daemon"].clone()) {
-            Ok(daemon) => {
-                let pid = daemon.pid.map(|pid| format!(" pid {pid}")).unwrap_or_default();
-                let state = serde_json::to_value(daemon.state).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
-                format!("daemon {} {}: {state}{pid}, {} channel(s)", daemon.id, daemon.version, daemon.channels)
+        "service.changed" => match serde_json::from_value::<Service>(event["service"].clone()) {
+            Ok(service) => {
+                let pid = service.pid.map(|pid| format!(" pid {pid}")).unwrap_or_default();
+                let state = serde_json::to_value(service.state).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+                format!("service {} {}: {state}{pid}, {} channel(s)", service.id, service.version, service.channels)
             }
-            Err(_) => format!("daemon.changed {}", event["daemon"]),
+            Err(_) => format!("service.changed {}", event["service"]),
         },
-        "daemon.removed" => format!("daemon {} removed", text("id")),
-        "daemon.log" => format!("{} {} {}: {}", local_time(event["at"].as_i64().unwrap_or(0)), text("id"), text("stream"), text("text")),
+        "service.removed" => format!("service {} removed", text("id")),
+        "service.log" => format!("{} {} {}: {}", local_time(event["at"].as_i64().unwrap_or(0)), text("id"), text("stream"), text("text")),
         "hub.changed" => format!("hub renamed \"{}\"", event["hub"]["name"].as_str().unwrap_or("")),
         other => format!("{other} {event}"),
     }

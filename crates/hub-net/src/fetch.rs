@@ -33,9 +33,6 @@ use crate::proxy::ProxyPlan;
 use crate::request::{MAX_REDIRECTS, NetRequest};
 use crate::{Lookup, NetConfig, NetError, codes};
 
-/// The origin Pocket Hub version 1 answered itself (§11). Not served: see `check_hop`.
-pub const SERVICE_HOST: &str = "companion.pocket";
-
 /// A response whose head is in and whose body is not read yet.
 pub(crate) struct Opened {
     pub status: u16,
@@ -48,7 +45,7 @@ pub(crate) struct Opened {
 
 /// Request headers Hub never forwards: hop-by-hop, and those the HTTP
 /// library sets itself from the request (the reference's `REQUEST_DROP`).
-fn forwarded(name: &str) -> bool {
+pub(crate) fn forwarded(name: &str) -> bool {
     !HOP_BY_HOP.contains(&name) && !matches!(name, "host" | "content-length" | "expect")
 }
 
@@ -79,12 +76,10 @@ async fn check_hop(config: &NetConfig, app: &str, url: &Url, plan: &ProxyPlan) -
     if url.scheme() != "http" && url.scheme() != "https" {
         return Err(NetError::new(codes::REDIRECT, format!("a redirect to {}:", url.scheme())));
     }
-    // **No `https://companion.pocket/<service>`** (§11): the owner decided on
-    // no compatibility with the origin version 1 of Hub answered itself, and
-    // this Hub runs no services behind it. The answer is the reference Hub's
-    // for a Hub without services (`cli.ts` `netFetch`): `unavailable`.
-    if url.host_str().is_some_and(|h| h.eq_ignore_ascii_case(SERVICE_HOST)) {
-        return Err(NetError::new(codes::UNAVAILABLE, "this Hub runs no services"));
+    // A request for a service goes to `services::open` before any hop, so
+    // this one is a public server's redirect to it.
+    if crate::services::is_service(url) {
+        return Err(NetError::new(codes::REDIRECT, "a redirect to one of this computer's services"));
     }
     config.policy.allow(app, url).map_err(|why| NetError::new(codes::INVALID_REQUEST, why))?;
     match url.host() {
@@ -130,7 +125,7 @@ async fn pin_proxies(lookup: &dyn Lookup, plan: &mut ProxyPlan) -> Result<(), Ne
 
 /// The codings Hub decodes: the body the device gets is the representation.
 #[derive(Debug, Clone, Copy)]
-enum Coding {
+pub(crate) enum Coding {
     Gzip,
     Deflate,
     Brotli,
@@ -154,7 +149,10 @@ fn coding(headers: &HeaderMap) -> Option<Coding> {
 /// rules): at most 3, each hop checked; 303, and 301/302 after a `POST`,
 /// become `GET` without body or `content-type` (`HEAD` stays `HEAD`);
 /// `authorization` and `cookie` are not carried to another origin.
-pub(crate) async fn open(config: &NetConfig, clients: &Clients, request: &NetRequest, body: Bytes) -> Result<Opened, NetError> {
+pub(crate) async fn open(config: &NetConfig, clients: &Clients, device: &str, request: &NetRequest, body: Bytes) -> Result<Opened, NetError> {
+    if crate::services::is_service(&request.url) {
+        return crate::services::open(config, clients, device, request, body).await;
+    }
     let mut plan = config.proxies.current()?.plan()?;
     pin_proxies(&*config.lookup, &mut plan).await?;
 
@@ -303,7 +301,7 @@ impl<D: AsyncRead + Unpin> AsyncRead for ToTheEnd<D> {
     }
 }
 
-fn reader(response: reqwest::Response, coding: Option<Coding>) -> Box<dyn AsyncRead + Send + Unpin> {
+pub(crate) fn reader(response: reqwest::Response, coding: Option<Coding>) -> Box<dyn AsyncRead + Send + Unpin> {
     use async_compression::tokio::bufread::{BrotliDecoder, GzipDecoder, ZlibDecoder};
     let raw = BodyRead { body: reqwest::Body::from(response), chunk: Bytes::new(), done: false };
     match coding {

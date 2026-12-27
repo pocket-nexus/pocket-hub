@@ -95,6 +95,27 @@ async fn net_http_through_the_binary() {
     let refused = device.wait(|v| v["ev"] == "http" && v["tag"] == "private").await;
     assert_eq!(refused["code"], "invalid_request", "{refused}");
 
+    // A service by its address: the store Hub brings, started by the first
+    // request. Each applet has its own documents.
+    let store = "https://companion.pocket/store";
+    for (tag, app, method, path, answer) in [
+        ("set", "dev.demo", "POST", "/set?name=prefs", r#"{"ok":true}"#),
+        ("get", "dev.demo", "GET", "/get?name=prefs", r#"{"value":7}"#),
+        ("other", "dev.other", "GET", "/get?name=prefs", r#"{"value":null}"#),
+        ("list", "dev.demo", "GET", "/list", r#"{"names":["prefs"]}"#),
+    ] {
+        let mut request = json!({"cmd": "http", "tag": tag, "app": app, "method": method, "url": format!("{store}{path}")});
+        if method == "POST" {
+            request["body"] = json!("7");
+        }
+        device.send(request).await;
+        let got = device.wait(|v| v["ev"] == "http" && v["tag"] == tag).await;
+        assert_eq!((got["ok"].as_bool(), got["text"].as_str()), (Some(true), Some(answer)), "{tag}: {got}");
+    }
+    device.send(json!({"cmd": "http", "tag": "nothing", "app": "dev.demo", "url": "https://companion.pocket/weather/now"})).await;
+    let nothing = device.wait(|v| v["ev"] == "http" && v["tag"] == "nothing").await;
+    assert_eq!(nothing["code"], "unavailable", "{nothing}");
+
     // One line per request, the query's values left out.
     let log_file = home.path().join("logs").join("hubd.log");
     let mut log = String::new();

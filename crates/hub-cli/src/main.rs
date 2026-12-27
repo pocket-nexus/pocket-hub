@@ -3,6 +3,7 @@
 //! one or a few calls of that API.
 
 mod connect;
+mod daemon;
 mod output;
 
 use std::path::{Path, PathBuf};
@@ -13,6 +14,7 @@ use pocket_hub_api::types::*;
 use pocket_hub_api::{Client, ClientError, RpcError, methods, topics};
 use serde_json::{Value, json};
 
+use crate::daemon::DaemonCommand;
 use crate::output::Out;
 
 /// Exit statuses.
@@ -26,18 +28,14 @@ pub mod status {
     pub const UNREACHABLE: u8 = 3;
 }
 
-/// How long `shutdown` waits for the core to be gone: its links' close
-/// drain and its daemons' stop (5 s, then SIGTERM, 5 s, then SIGKILL) fit.
-const SHUTDOWN_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
-
 const AFTER_HELP: &str = "\
 Exit status: 0 success, 1 the operation failed, 2 a usage error, 3 no Pocket Hub core could be reached.
 
-The core (pocket-hubd) is started when none answers: $POCKET_HUBD, else the pocket-hubd next to this program.
+Every command but `daemon` starts the core (pocket-hubd) when none answers: $POCKET_HUBD, else the pocket-hubd next to this program.
 Its home is --home, else $POCKET_HUB_HOME, else ~/Library/Application Support/nexus.pocket.hub on macOS.";
 
 #[derive(Parser, Debug)]
-#[command(name = "pocket-hub", version, about = "Manage Pocket Hub's devices and daemons from a terminal.", after_help = AFTER_HELP)]
+#[command(name = "pocket-hub", version, about = "Manage Pocket Hub's devices and services from a terminal.", after_help = AFTER_HELP)]
 struct Cli {
     /// Print the raw result objects of the control API as JSON.
     #[arg(long, global = true)]
@@ -54,6 +52,12 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
+    /// Pocket Hub as this computer's daemon: start it, stop it, start it at login.
+    #[command(after_help = "Example: pocket-hub daemon start")]
+    Daemon {
+        #[command(subcommand)]
+        command: DaemonCommand,
+    },
     /// The core: its name, home, link port and Bun.
     Status,
     /// The paired devices.
@@ -73,17 +77,24 @@ enum Command {
     /// Pair a device that shows a code (an M5Stack Tab5): list the devices that ask, or answer one with its code.
     #[command(after_help = "On the device, open its pairing page and choose this computer; the device shows a code of 6 digits, good for 5 minutes.\nExamples:\n  pocket-hub pair                 # the devices that ask to be paired\n  pocket-hub pair --code 314159   # the code the device shows\n  pocket-hub pair --decline       # dismiss the request")]
     Pair(PairArgs),
-    /// The installed daemons.
-    Daemons,
-    /// One daemon.
-    Daemon {
+    /// The installed services.
+    Services,
+    /// One service.
+    Service {
         #[command(subcommand)]
-        command: DaemonCommand,
+        command: ServiceCommand,
+    },
+    /// The applets compiled from source on this computer.
+    Applets,
+    /// One applet compiled from source: install it, update it, remove it.
+    Applet {
+        #[command(subcommand)]
+        command: AppletCommand,
     },
     /// The applet store: what it offers (for a device, with what it holds), and installing from it.
     #[command(after_help = "Examples:\n  pocket-hub store --device 0123456789abcdef\n  pocket-hub store install dev.pocket-nexus.hn")]
     Store(StoreArgs),
-    /// The Bun runtime daemons run on.
+    /// The Bun runtime services run on.
     Runtime {
         /// Download and install Bun now.
         #[arg(long)]
@@ -91,12 +102,10 @@ enum Command {
     },
     /// Print the core's events as they happen (Ctrl-C ends).
     Watch {
-        /// Only these topics (device.changed, device.log, daemon.changed, …).
+        /// Only these topics (device.changed, device.log, service.changed, …).
         #[arg(long = "topic", value_name = "TOPIC")]
         topics: Vec<String>,
     },
-    /// Stop the core: its links close, its daemons stop.
-    Shutdown,
 }
 
 #[derive(Subcommand, Debug)]
@@ -213,13 +222,36 @@ enum DeviceCommand {
 const DEVICE_COMMANDS: [&str; 9] = ["status", "apps", "push", "launch", "remove", "shot", "logs", "update", "forget"];
 
 #[derive(Subcommand, Debug)]
-enum DaemonCommand {
-    /// Install a daemon package: a folder or a .tar.gz.
-    Install { path: PathBuf },
+enum AppletCommand {
+    /// Compile an applet from its source for the paired devices, which then offer it on their Hub page. Compiling runs code of its repository as you. The first install downloads the compiler.
+    #[command(after_help = "Examples:\n  pocket-hub applet install ./weather                         # a folder; its repository comes with it\n  pocket-hub applet install github:pocket-nexus/pocket-lody   # a repository; #ref picks a tag, branch or commit\n  pocket-hub applet install github:pocket-nexus/applets/hn    # a folder of a repository\n\nMachine code for an M5Stack Tab5 needs tsn and Espressif's RISC-V compiler on this computer; the command names what is missing.")]
+    Install {
+        source: String,
+        /// Compile for this device target instead of those of the paired devices (repeatable).
+        #[arg(long = "target", value_name = "TARGET")]
+        targets: Vec<String>,
+    },
+    /// Fetch the applet's source again and compile it.
+    Update {
+        /// The applet's id (dev.pocket-nexus.lody).
+        applet: String,
+    },
+    /// Remove the applet from this computer. Devices keep the copy they have.
+    Remove { applet: String },
+}
+
+#[derive(Subcommand, Debug)]
+enum ServiceCommand {
+    /// Install a service package from this computer, npm, GitHub or an https address. Its code then runs as you, with your files and your network.
+    #[command(after_help = "Examples:\n  pocket-hub service install ./weather                              # a folder, or a .tar.gz\n  pocket-hub service install npm:@someone/weather                   # npm's latest; @1.2.3 picks a version\n  pocket-hub service install github:someone/pocket-weather/service  # a folder of a repository; #ref picks a tag, branch or commit\n  pocket-hub service install https://example.com/weather.tar.gz")]
+    Install {
+        #[arg(value_name = "PACKAGE")]
+        source: String,
+    },
     Start { id: String },
     Stop { id: String },
     Restart { id: String },
-    /// The daemon's output.
+    /// The service's output.
     Logs {
         id: String,
         /// Keep printing new lines.
@@ -229,10 +261,10 @@ enum DaemonCommand {
         #[arg(long, default_value_t = 200)]
         tail: usize,
     },
-    /// Remove the daemon (its data folder is kept unless --purge).
+    /// Remove the service (its data folder is kept unless --purge).
     Remove {
         id: String,
-        /// Remove the daemon's data folder too.
+        /// Remove the service's data folder too.
         #[arg(long)]
         purge: bool,
     },
@@ -300,20 +332,22 @@ fn main() -> ExitCode {
 
 async fn run(cli: Cli, out: &Out) -> Outcome {
     let home = connect::home(cli.home.clone())?;
-    // `shutdown` never starts a core only to stop it.
-    let start = !cli.no_start && !matches!(cli.command, Command::Shutdown);
+    // Each of these says itself whether it starts the core.
+    if let Command::Daemon { command } = cli.command {
+        return daemon::run(&home, out, command).await;
+    }
     // `device` is parsed before connecting, so a usage error needs no core.
     let device = match &cli.command {
         Command::Device { args } => Some(parse_device(args)?),
         _ => None,
     };
-    let client = connect::connect(&home, start).await?;
+    let client = connect::connect(&home, !cli.no_start).await?;
     match cli.command {
         Command::Status => {
             let value = client.call(methods::STATUS, &json!({})).await?;
             let devices = client.call_as::<DeviceList>(methods::DEVICES_LIST, &json!({})).await?;
-            let daemons = client.call_as::<DaemonList>(methods::DAEMONS_LIST, &json!({})).await?;
-            out.result(&value, || output::status(&decode(&value)?, &devices, &daemons))
+            let services = client.call_as::<ServiceList>(methods::SERVICES_LIST, &json!({})).await?;
+            out.result(&value, || output::status(&decode(&value)?, &devices, &services))
         }
         Command::Devices => {
             let value = client.call(methods::DEVICES_LIST, &json!({})).await?;
@@ -325,13 +359,18 @@ async fn run(cli: Cli, out: &Out) -> Outcome {
         }
         Command::Setup { kind: SetupKind::ThreeDs(args) } => setup(&client, out, args).await,
         Command::Pair(args) => pair(&client, out, args).await,
-        Command::Daemons => {
-            let value = client.call(methods::DAEMONS_LIST, &json!({})).await?;
-            out.result(&value, || Ok(output::daemons(&decode::<DaemonList>(&value)?.daemons)))
+        Command::Services => {
+            let value = client.call(methods::SERVICES_LIST, &json!({})).await?;
+            out.result(&value, || Ok(output::services(&decode::<ServiceList>(&value)?.services)))
         }
-        Command::Daemon { command } => daemon_command(&client, out, command).await,
+        Command::Service { command } => service_command(&client, out, command).await,
+        Command::Applets => {
+            let value = client.call(methods::APPLETS_LIST, &json!({})).await?;
+            out.result(&value, || Ok(output::applets(&decode::<AppletList>(&value)?.applets)))
+        }
+        Command::Applet { command } => applet_command(&client, out, command).await,
         Command::Runtime { install } => {
-            let call = client.start(methods::DAEMONS_RUNTIME, &RuntimeParams { install: Some(install) }).await?;
+            let call = client.start(methods::SERVICES_RUNTIME, &RuntimeParams { install: Some(install) }).await?;
             let bar = out.bar("Downloading Bun");
             let value = call
                 .finish_with(|progress| {
@@ -349,27 +388,7 @@ async fn run(cli: Cli, out: &Out) -> Outcome {
         }
         Command::Store(args) => store(&client, out, args).await,
         Command::Watch { topics } => watch(&client, out, topics).await,
-        Command::Shutdown => {
-            let value = client.call(methods::SHUTDOWN, &json!({})).await?;
-            // The answer comes before the core has stopped its links and
-            // daemons: it is gone when it has closed this connection and
-            // removed its socket (§1 "Starting and stopping the core").
-            let socket = pocket_hub_api::paths::socket_path(&home);
-            let gone = async {
-                client.closed().await;
-                while socket.exists() {
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                }
-            };
-            if tokio::time::timeout(SHUTDOWN_WAIT, gone).await.is_err() {
-                return Err(Failure::Other(format!(
-                    "The Pocket Hub core accepted the shutdown but had not stopped {} s later ({} is still there).",
-                    SHUTDOWN_WAIT.as_secs(),
-                    socket.display()
-                )));
-            }
-            out.result(&value, || Ok("The Pocket Hub core stopped.".into()))
-        }
+        Command::Daemon { .. } => unreachable!("handled above"),
     }
 }
 
@@ -599,44 +618,90 @@ fn split_host(text: &str) -> Result<(String, Option<u16>), Failure> {
     }
 }
 
-async fn daemon_command(client: &Client, out: &Out, command: DaemonCommand) -> Outcome {
+/// A source as the core takes it: anything without one of the schemes is a
+/// path of this shell.
+fn package_source(source: String) -> Result<String, Failure> {
+    if ["npm:", "github:", "https://"].iter().any(|scheme| source.starts_with(scheme)) { Ok(source) } else { absolute(Path::new(&source)) }
+}
+
+async fn applet_command(client: &Client, out: &Out, command: AppletCommand) -> Outcome {
+    let call = match command {
+        AppletCommand::Install { source, targets } => {
+            let targets = (!targets.is_empty()).then_some(targets);
+            client.start(methods::APPLETS_INSTALL, &AppletInstallParams { source: package_source(source)?, targets }).await?
+        }
+        AppletCommand::Update { applet } => client.start(methods::APPLETS_UPDATE, &AppletIdParams { applet }).await?,
+        AppletCommand::Remove { applet } => {
+            let value = client.call(methods::APPLETS_REMOVE, &AppletIdParams { applet: applet.clone() }).await?;
+            return out.result(&value, || Ok(format!("Removed {applet} from this computer; devices keep the copy they have.")));
+        }
+    };
+    let bar = out.bar("Applet:");
+    let mut shown = String::new();
+    let value = call
+        .finish_with(|progress| {
+            if let Ok(progress) = serde_json::from_value::<AppletInstallProgress>(progress) {
+                if bar.on() {
+                    bar.set(0, None, &progress.message);
+                } else if shown != progress.message {
+                    out.note(&progress.message);
+                    shown = progress.message;
+                }
+            }
+        })
+        .await;
+    bar.done();
+    let value = value?;
+    out.result(&value, || Ok(output::installed_applet(&decode::<Applet>(&value)?)))
+}
+
+async fn service_command(client: &Client, out: &Out, command: ServiceCommand) -> Outcome {
     let simple = |method: &'static str, id: String| async move {
-        let value = client.call(method, &DaemonIdParams { id }).await?;
-        out.result(&value, || Ok(output::daemons(&[decode::<Daemon>(&value)?])))
+        let value = client.call(method, &ServiceIdParams { id }).await?;
+        out.result(&value, || Ok(output::services(&[decode::<Service>(&value)?])))
     };
     match command {
-        DaemonCommand::Install { path } => {
-            let call = client.start(methods::DAEMONS_INSTALL, &DaemonPathParams { path: absolute(&path)? }).await?;
+        ServiceCommand::Install { source } => {
+            let call = client.start(methods::SERVICES_INSTALL, &ServiceInstallParams { source: package_source(source)? }).await?;
+            let bar = out.bar("Service:");
+            let mut stage = String::new();
             let value = call
                 .finish_with(|progress| {
-                    if let Ok(progress) = serde_json::from_value::<DaemonInstallProgress>(progress) {
-                        out.note(&progress.message);
+                    if let Ok(progress) = serde_json::from_value::<ServiceInstallProgress>(progress) {
+                        if bar.on() {
+                            bar.set(0, None, &progress.message);
+                        } else if stage != progress.stage {
+                            out.note(&progress.message);
+                            stage = progress.stage;
+                        }
                     }
                 })
-                .await?;
+                .await;
+            bar.done();
+            let value = value?;
             out.result(&value, || {
-                let daemon: Daemon = decode(&value)?;
-                Ok(format!("Installed {} {}.", daemon.id, daemon.version))
+                let service: Service = decode(&value)?;
+                Ok(format!("Installed {} {}.", service.id, service.version))
             })
         }
-        DaemonCommand::Start { id } => simple(methods::DAEMONS_START, id).await,
-        DaemonCommand::Stop { id } => simple(methods::DAEMONS_STOP, id).await,
-        DaemonCommand::Restart { id } => simple(methods::DAEMONS_RESTART, id).await,
-        DaemonCommand::Remove { id, purge } => {
-            let value = client.call(methods::DAEMONS_REMOVE, &DaemonRemoveParams { id: id.clone(), purge: Some(purge) }).await?;
+        ServiceCommand::Start { id } => simple(methods::SERVICES_START, id).await,
+        ServiceCommand::Stop { id } => simple(methods::SERVICES_STOP, id).await,
+        ServiceCommand::Restart { id } => simple(methods::SERVICES_RESTART, id).await,
+        ServiceCommand::Remove { id, purge } => {
+            let value = client.call(methods::SERVICES_REMOVE, &ServiceRemoveParams { id: id.clone(), purge: Some(purge) }).await?;
             out.result(&value, || Ok(if purge { format!("Removed {id} and its data.") } else { format!("Removed {id}; its data folder is kept.") }))
         }
-        DaemonCommand::Logs { id, follow, tail } => {
+        ServiceCommand::Logs { id, follow, tail } => {
             if follow {
-                client.call(methods::SUBSCRIBE, &SubscribeParams { topics: Some(vec![topics::DAEMON_LOG.into()]) }).await?;
+                client.call(methods::SUBSCRIBE, &SubscribeParams { topics: Some(vec![topics::SERVICE_LOG.into()]) }).await?;
             }
-            let value = client.call(methods::DAEMONS_LOGS, &DaemonLogsParams { id: id.clone(), tail: Some(tail) }).await?;
-            let logs: DaemonLogs = decode(&value)?;
+            let value = client.call(methods::SERVICES_LOGS, &ServiceLogsParams { id: id.clone(), tail: Some(tail) }).await?;
+            let logs: ServiceLogs = decode(&value)?;
             if out.json && !follow {
                 out.print_json(&value);
             } else {
                 for line in &logs.lines {
-                    out.event(&json!({"topic": topics::DAEMON_LOG, "id": id, "at": line.at, "stream": line.stream, "text": line.text}), output::event_line);
+                    out.event(&json!({"topic": topics::SERVICE_LOG, "id": id, "at": line.at, "stream": line.stream, "text": line.text}), output::event_line);
                 }
             }
             if !follow {

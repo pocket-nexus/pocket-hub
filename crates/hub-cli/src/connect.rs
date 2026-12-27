@@ -1,12 +1,15 @@
 //! Reaching the core: connect to `<home>/hubd.sock`, and when nothing
 //! answers, start `pocket-hubd` (unless `--no-start`) and wait for it.
 //!
-//! The core is `$POCKET_HUBD`, else the `pocket-hubd` next to this program.
+//! The core is `$POCKET_HUBD`, else the `pocket-hubd` next to this program. A
+//! package manager's folder is not a place to run a daemon from (npx empties
+//! its cache), so a core that came with npm is copied to `<home>/bin` first.
 //! It is started in its own session with no terminal and the CLI's
 //! environment; its standard error is read until it answers, so a core that
 //! exits first (a port in use, a home it refuses) has its one error line
 //! shown here.
 
+use std::fs;
 use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -30,17 +33,35 @@ pub fn home(explicit: Option<PathBuf>) -> Result<PathBuf, Unreachable> {
     explicit.or_else(paths::home_from_env).ok_or_else(|| Unreachable("Pocket Hub has no home folder: set POCKET_HUB_HOME or HOME.".into()))
 }
 
-/// The core program: `$POCKET_HUBD`, else `pocket-hubd` beside this program.
-pub fn core_program() -> Result<PathBuf, Unreachable> {
+/// The core program: `$POCKET_HUBD`, else `pocket-hubd` beside this program,
+/// or its copy in `<home>/bin` when this program is npm's.
+pub fn core_program(home: &Path) -> Result<PathBuf, Unreachable> {
     if let Some(path) = std::env::var_os("POCKET_HUBD").filter(|p| !p.is_empty()) {
         return Ok(PathBuf::from(path));
     }
     let me = std::env::current_exe().map_err(|error| Unreachable(format!("This program cannot find where it is: {error}.")))?;
     let beside = me.with_file_name("pocket-hubd");
     if beside.is_file() {
+        if beside.components().any(|part| part.as_os_str() == "node_modules") {
+            let kept = home.join("bin").join("pocket-hubd");
+            return keep(&beside, &kept).map(|()| kept.clone()).map_err(|error| Unreachable(format!("{} could not be copied to {}: {error}.", beside.display(), kept.display())));
+        }
         return Ok(beside);
     }
     Err(Unreachable(format!("pocket-hubd is not next to this program ({}); set POCKET_HUBD to its path.", beside.display())))
+}
+
+/// Copies a program unless `to` is that program already. The new file takes
+/// the old one's name whole: a core that runs from the old one keeps it.
+fn keep(from: &Path, to: &Path) -> std::io::Result<()> {
+    let program = fs::read(from)?;
+    if fs::read(to).is_ok_and(|kept| kept == program) {
+        return Ok(());
+    }
+    fs::create_dir_all(to.parent().expect("a file in a folder"))?;
+    let new = to.with_extension(format!("{}.new", std::process::id()));
+    fs::copy(from, &new)?;
+    fs::rename(&new, to)
 }
 
 pub async fn connect(home: &Path, start: bool) -> Result<Client, Unreachable> {
@@ -49,7 +70,7 @@ pub async fn connect(home: &Path, start: bool) -> Result<Client, Unreachable> {
         Ok(client) => return Ok(client),
         Err(ClientError::Unreachable { .. }) if start => {}
         Err(ClientError::Unreachable { .. }) => {
-            return Err(Unreachable(format!("No Pocket Hub core answers on {}. Start one with pocket-hubd, or run this command without --no-start.", socket.display())));
+            return Err(Unreachable(format!("No Pocket Hub core answers on {}. pocket-hub daemon start starts one.", socket.display())));
         }
         Err(error) => return Err(Unreachable(format!("The Pocket Hub core on {} did not accept this client: {error}.", socket.display()))),
     }
@@ -68,7 +89,7 @@ pub async fn connect(home: &Path, start: bool) -> Result<Client, Unreachable> {
 
 /// Starts the core, detached, and returns once it answers or has exited.
 fn start_core(home: &Path) -> Result<(), Unreachable> {
-    let program = core_program()?;
+    let program = core_program(home)?;
     let mut command = Command::new(&program);
     command.arg("--home").arg(home).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
     // SAFETY: setsid is async-signal-safe and touches no memory of the parent.

@@ -365,16 +365,103 @@ async fn dns_connect_tls_failures_and_https() {
     t.device.kill().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn companion_pocket_is_not_served_and_hub_checks_the_limits() {
-    let (_server, mut t) = plain().await;
-    for url in ["https://companion.pocket/weather", "http://COMPANION.pocket/x"] {
-        let outcome = t.http(url, json!({"app": APP, "url": url})).await;
-        assert_eq!((code(&outcome).as_str(), outcome["message"].as_str()), ("unavailable", Some("this Hub runs no services")), "{outcome}");
+/// One service, `kv`, on a Unix socket: it answers every request with the
+/// request's own head and body, `/moved` with a redirect.
+struct Kv {
+    folder: tempfile::TempDir,
+    leases: Arc<()>,
+}
+
+impl Kv {
+    fn start() -> Kv {
+        let folder = tempfile::Builder::new().prefix("phn").tempdir_in("/tmp").unwrap();
+        let listener = tokio::net::UnixListener::bind(folder.path().join("kv")).unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                    let mut seen = Vec::new();
+                    let mut buffer = [0u8; 4096];
+                    while !seen.windows(4).any(|w| w == b"\r\n\r\n") || (seen.starts_with(b"POST") && !seen.ends_with(b"<end>")) {
+                        match stream.read(&mut buffer).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => seen.extend_from_slice(&buffer[..n]),
+                        }
+                    }
+                    let status = if seen.starts_with(b"GET /moved") { "302 Found\r\nLocation: https://example.com/" } else { "200 OK\r\nX-Kv: yes" };
+                    let head = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", seen.len());
+                    let _ = stream.write_all(&[head.as_bytes(), &seen].concat()).await;
+                });
+            }
+        });
+        Kv { folder, leases: Arc::new(()) }
     }
-    // A redirect to it as well.
-    let redirected = t.http("redirected", json!({"app": APP, "url": "http://a.test/to/302/https://companion.pocket/x"})).await;
-    assert_eq!(code(&redirected), "unavailable");
+}
+
+impl pocket_hub_net::Services for Kv {
+    fn reach(&self, name: &str) -> pocket_hub_core::BoxFuture<'static, Result<pocket_hub_net::ServiceAddress, pocket_hub_net::ServiceError>> {
+        use pocket_hub_net::{ServiceAddress, ServiceError};
+        let answer = match name {
+            "kv" => Ok(ServiceAddress { socket: self.folder.path().join("kv"), lease: Box::new(self.leases.clone()) }),
+            "gone" => Ok(ServiceAddress { socket: self.folder.path().join("gone"), lease: Box::new(()) }),
+            "sick" => Err(ServiceError::NotRunning("it exited with code 3".into())),
+            _ => Err(ServiceError::Unknown),
+        };
+        Box::pin(async move { answer })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_service_is_reached_by_its_name() {
+    let server = Server::start(None, Material::default()).await;
+    let kv = Arc::new(Kv::start());
+    let mut settings = config(&[("a.test", server.address())]);
+    settings.services = Some(kv.clone());
+    let mut t = linked(settings, json!({})).await;
+
+    let url = "https://companion.pocket/kv/get?name=a%20b";
+    let got = t.http("get", json!({"app": APP, "url": url, "headers": {"X-Mine": "1", "Pocket-Applet": "dev.someone.else"}})).await;
+    assert_eq!(code(&got), "ok", "{got}");
+    assert_eq!((got["head"]["url"].as_str(), header(&got, "x-kv")), (Some(url), Some("yes")), "the applet reads the address it asked for");
+    let seen = got["text"].as_str().unwrap().to_ascii_lowercase();
+    assert!(seen.starts_with("get /get?name=a%20b http/1.1\r\n"), "{seen}");
+    for line in ["x-mine: 1", &format!("pocket-applet: {APP}"), &format!("pocket-device: {}", t.id)] {
+        assert_eq!(seen.matches(line).count(), 1, "{line} in {seen}");
+    }
+    assert!(!seen.contains("dev.someone.else"), "an applet cannot say it is another: {seen}");
+
+    let posted = t.http("post", json!({"app": APP, "url": "http://COMPANION.pocket/kv/set", "method": "POST", "body": "{\"a\":1}<end>"})).await;
+    assert_eq!(code(&posted), "ok", "{posted}");
+    assert!(posted["text"].as_str().unwrap().ends_with("\r\n\r\n{\"a\":1}<end>"), "{posted}");
+    assert_eq!(Arc::strong_count(&kv.leases), 1, "a finished request holds the service no longer");
+
+    for (tag, url, wanted) in [
+        ("unknown", "https://companion.pocket/weather/now", "unavailable"),
+        ("sick", "https://companion.pocket/sick/", "unavailable"),
+        ("gone", "https://companion.pocket/gone/", "unavailable"),
+        ("nameless", "https://companion.pocket/", "invalid_request"),
+        // A service answers; it sends no applet elsewhere.
+        ("moved", "https://companion.pocket/kv/moved", "redirect"),
+        // And no server on the internet sends one to a service.
+        ("outside", "http://a.test/to/302/https://companion.pocket/kv/get", "redirect"),
+    ] {
+        let outcome = t.http(tag, json!({"app": APP, "url": url})).await;
+        assert_eq!(code(&outcome), wanted, "{tag}: {outcome}");
+    }
+    t.device.kill().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hub_without_services_has_none() {
+    let (_server, mut t) = plain().await;
+    let outcome = t.http("none", json!({"app": APP, "url": "https://companion.pocket/kv/get"})).await;
+    assert_eq!((code(&outcome).as_str(), outcome["message"].as_str()), ("unavailable", Some("this Hub has no service named \"kv\"")), "{outcome}");
+    t.device.kill().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hub_checks_the_limits() {
+    let (_server, mut t) = plain().await;
 
     // What the device's host refuses locally, Hub refuses too.
     let long = format!("http://a.test/{}", "p".repeat(2048));
@@ -449,13 +536,11 @@ async fn sequential_https_requests_ride_one_connection() {
         assert_eq!(secure.conn_of("/small").await, 1, "request {i} rode the first connection");
     }
     assert_eq!(secure.accepts(), 1, "ten sequential requests, one TCP connection");
-    let mut later = times[1..].to_vec();
-    later.sort_unstable();
-    let median = later[later.len() / 2];
+    // The first request pays for the client, TCP and the TLS handshake, the
+    // later ones for a request alone. The times are printed and not asserted:
+    // on a busy machine their ratio says nothing, and the one accepted
+    // connection above is the proof of reuse.
     eprintln!("10 HTTPS GETs on loopback, ms each as the device saw them: {times:?}");
-    // The first pays for the client, TCP and the TLS handshake (the
-    // platform verifier included); the later ones for a request alone.
-    assert!(times[0] >= 2 * median.max(1) + 2, "first {} ms, later median {median} ms: {times:?}", times[0]);
     t.device.kill().await;
 }
 

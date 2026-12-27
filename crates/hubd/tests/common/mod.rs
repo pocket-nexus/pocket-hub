@@ -27,7 +27,7 @@ pub fn temp_home() -> tempfile::TempDir {
 pub fn bun() -> PathBuf {
     let output = std::process::Command::new("which").arg("bun").output().expect("which");
     let path = String::from_utf8(output.stdout).unwrap().trim().to_owned();
-    assert!(!path.is_empty(), "the tests run the reference device and the daemons on the system's bun");
+    assert!(!path.is_empty(), "the tests run the reference device and the services on the system's bun");
     PathBuf::from(path)
 }
 
@@ -55,7 +55,7 @@ pub fn test_options(home: &Path) -> Options {
     options.beacons = false;
     options.bun = Some(bun());
     options.mutex_wait = Duration::from_millis(400);
-    options.daemon_idle = Some(Duration::from_secs(1));
+    options.service_idle = Some(Duration::from_secs(1));
     options
 }
 
@@ -178,9 +178,42 @@ pub fn link_dir(card: &Path) -> PathBuf {
     card.join("pocketjs/link")
 }
 
-/// The link-channel example daemon package of the SDK.
+/// The link-channel example service package of the SDK.
 pub fn link_channel_package() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk/daemon/examples/link-channel").canonicalize().unwrap()
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk/service/examples/link-channel").canonicalize().unwrap()
+}
+
+/// A stand-in for the applet compiler, as `--toolchain` takes it: its
+/// `applet` command hands out `<source>/<target>.pocket`, or refuses the way
+/// Pocket Shell does.
+pub fn fake_toolchain(dir: &Path) -> PathBuf {
+    let cli = dir.join("toolchain/cli");
+    std::fs::create_dir_all(&cli).unwrap();
+    std::fs::write(cli.join("applet.ts"), "").unwrap();
+    let program = r#"
+import { copyFileSync, existsSync } from "node:fs";
+const flag = (name: string) => process.argv[process.argv.indexOf(name) + 1]!;
+const made = `${flag("--source")}/${flag("--target")}.pocket`;
+if (!existsSync(made)) {
+  console.error(`pocket-shell: ${flag("--target")} does not provide input.touch, which the applet needs`);
+  process.exit(1);
+}
+copyFileSync(made, flag("--output"));
+"#;
+    std::fs::write(cli.join("pocket-shell.ts"), program).unwrap();
+    dir.join("toolchain")
+}
+
+/// An applet's source folder, with the package the stand-in compiler makes
+/// of it for `target`.
+pub fn applet_source(dir: &Path, id: &str, version: &str, target: &str) -> PathBuf {
+    let folder = dir.join("applet");
+    std::fs::create_dir_all(&folder).unwrap();
+    let manifest = json!({"pocket": 2, "id": id, "title": "Weather", "version": version, "applet": {"version": 1, "summary": "The week ahead."}});
+    std::fs::write(folder.join("pocket.app.json"), manifest.to_string()).unwrap();
+    let package = pocket_hub_applet_store::test_support::build_package(id, version, "Weather", &[(target, "weather")], 4096);
+    std::fs::write(folder.join(format!("{target}.pocket")), package).unwrap();
+    folder
 }
 
 pub fn alive(pid: u32) -> bool {

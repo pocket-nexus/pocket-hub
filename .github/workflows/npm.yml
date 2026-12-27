@@ -1,0 +1,86 @@
+# The npm packages of Pocket Hub (npm/build.ts): `pocket-hub`, which
+# `npx pocket-hub daemon start` runs, and `@pocketjs/hub-<platform>` with the
+# programs of each platform.
+#
+# A pull request that touches them builds all of them and runs the daemon
+# through npx on macOS and Linux. A tag v<version> also publishes them, with
+# npm's Trusted Publishing: no token is kept, and each package's settings on
+# npmjs.com name this repository and this file.
+name: npm
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - "npm/**"
+      - "crates/**"
+      - "services/**"
+      - "sdk/**"
+      - Cargo.lock
+      - .github/workflows/npm.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, platforms: "darwin-arm64 darwin-x64" }
+          - { runner: ubuntu-24.04, platforms: linux-x64 }
+          - { runner: ubuntu-24.04-arm, platforms: linux-arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.2"
+      - name: Rust targets
+        run: rustup toolchain install stable --profile minimal --target "${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || (runner.arch == 'ARM64' && 'aarch64-unknown-linux-musl' || 'x86_64-unknown-linux-musl') }}"
+      - name: musl-gcc, for the static Linux builds
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
+      - run: bun npm/build.ts --launcher ${{ matrix.platforms }}
+      - run: bun test ./npm/test
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-${{ matrix.runner }}
+          path: npm/dist/*.tgz
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # Trusted Publishing
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24 # its npm knows Trusted Publishing
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: npm-*
+          merge-multiple: true
+      # The platforms before the package that names them. A version already on
+      # npm is left alone, so a run that failed half way can run again.
+      - run: |
+          version="${GITHUB_REF_NAME#v}"
+          tag=latest
+          case "$version" in *-*) tag=next ;; esac
+          for name in @pocketjs/hub-darwin-arm64 @pocketjs/hub-darwin-x64 @pocketjs/hub-linux-x64 @pocketjs/hub-linux-arm64 pocket-hub; do
+            file="$(echo "$name" | sed 's/^@//; s,/,-,')-$version.tgz"
+            if npm view "$name@$version" version >/dev/null 2>&1; then
+              echo "$name@$version is on npm already"
+            else
+              npm publish "$file" --access public --provenance --tag "$tag"
+            fi
+          done

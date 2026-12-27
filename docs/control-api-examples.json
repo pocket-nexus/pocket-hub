@@ -1,27 +1,45 @@
 {
   "about": "Lines pocket-hubd wrote and read in crates/hubd/tests/e2e.rs (POCKET_HUB_UPDATE_EXAMPLES=1 cargo test -p pocket-hubd --test e2e writes this file again). One example per method (request, answer, and the last progress notification of each phase), notification a client sends, event topic and error kind or code. What belongs to the computer and the run that made it is replaced: paths (the repository is /path/to/pocket-hub, Hub's home /tmp/hub-home, the test's files /tmp/work), ids made in the run, times (2026-01-01), pids, loopback ports and byte counts between 0 and the total.",
   "methods": {
-    "daemons.install": {
+    "applets.install": {
       "request": {
         "jsonrpc": "2.0",
-        "id": 39,
-        "method": "daemons.install",
+        "id": 59,
+        "method": "applets.install",
         "params": {
-          "path": "/path/to/pocket-hub/sdk/daemon/examples/link-channel"
+          "source": "/tmp/work/applet"
         }
       },
       "response": {
         "jsonrpc": "2.0",
-        "id": 39,
+        "id": 59,
         "result": {
-          "id": "dev.pocket-nexus.link-channel",
+          "id": "com.example.weather",
+          "title": "Weather",
           "version": "0.1.0",
-          "state": "stopped",
-          "pid": null,
-          "since": 1767225600000,
-          "channels": 0,
-          "lastExit": null,
-          "error": null
+          "summary": "The week ahead.",
+          "source": "/tmp/work/applet",
+          "installedAt": 1767225600000,
+          "builds": [
+            {
+              "target": "3ds-dev",
+              "at": 1767225600000,
+              "package": null,
+              "bytes": null,
+              "hash": null,
+              "note": null,
+              "error": "3ds-dev does not provide input.touch, which the applet needs"
+            },
+            {
+              "target": "tab5-home",
+              "at": 1767225600000,
+              "package": "/tmp/hub-home/applets/com.example.weather/packages/tab5-home-91a0804981a9c26e.pocket",
+              "bytes": 4440,
+              "hash": "91a0804981a9c26e",
+              "note": null,
+              "error": null
+            }
+          ]
         }
       },
       "progress": [
@@ -29,180 +47,142 @@
           "jsonrpc": "2.0",
           "method": "progress",
           "params": {
-            "stage": "installing",
-            "message": "Installing the daemon package /path/to/pocket-hub/sdk/daemon/examples/link-channel.",
-            "id": 39
+            "stage": "fetching",
+            "message": "Fetching /tmp/work/applet.",
+            "id": 59
+          }
+        },
+        {
+          "jsonrpc": "2.0",
+          "method": "progress",
+          "params": {
+            "stage": "compiling",
+            "message": "Compiling Weather 0.1.0 for tab5-home.",
+            "id": 59
           }
         }
       ]
     },
-    "daemons.list": {
+    "applets.list": {
       "request": {
         "jsonrpc": "2.0",
-        "id": 41,
-        "method": "daemons.list",
+        "id": 60,
+        "method": "applets.list",
         "params": {}
       },
       "response": {
         "jsonrpc": "2.0",
-        "id": 41,
+        "id": 60,
         "result": {
-          "daemons": [
+          "applets": [
             {
-              "id": "dev.pocket-nexus.link-channel",
+              "id": "com.example.weather",
+              "title": "Weather",
               "version": "0.1.0",
-              "state": "running",
-              "pid": 4242,
-              "since": 1767225600000,
-              "channels": 1,
-              "lastExit": null,
+              "summary": "The week ahead.",
+              "source": "/tmp/work/applet",
+              "installedAt": 1767225600000,
+              "builds": [
+                {
+                  "target": "3ds-dev",
+                  "at": 1767225600000,
+                  "package": null,
+                  "bytes": null,
+                  "hash": null,
+                  "note": null,
+                  "error": "3ds-dev does not provide input.touch, which the applet needs"
+                },
+                {
+                  "target": "tab5-home",
+                  "at": 1767225600000,
+                  "package": "/tmp/hub-home/applets/com.example.weather/packages/tab5-home-91a0804981a9c26e.pocket",
+                  "bytes": 4440,
+                  "hash": "91a0804981a9c26e",
+                  "note": null,
+                  "error": null
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "applets.remove": {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 65,
+        "method": "applets.remove",
+        "params": {
+          "applet": "com.example.weather"
+        }
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 65,
+        "result": {}
+      }
+    },
+    "applets.update": {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 61,
+        "method": "applets.update",
+        "params": {
+          "applet": "com.example.weather"
+        }
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 61,
+        "result": {
+          "id": "com.example.weather",
+          "title": "Weather",
+          "version": "0.2.0",
+          "summary": "The week ahead.",
+          "source": "/tmp/work/applet",
+          "installedAt": 1767225600000,
+          "builds": [
+            {
+              "target": "3ds-dev",
+              "at": 1767225600000,
+              "package": null,
+              "bytes": null,
+              "hash": null,
+              "note": null,
+              "error": "3ds-dev does not provide input.touch, which the applet needs"
+            },
+            {
+              "target": "tab5-home",
+              "at": 1767225600000,
+              "package": "/tmp/hub-home/applets/com.example.weather/packages/tab5-home-218dca68e6a84f71.pocket",
+              "bytes": 4440,
+              "hash": "218dca68e6a84f71",
+              "note": null,
               "error": null
             }
           ]
         }
-      }
-    },
-    "daemons.logs": {
-      "request": {
-        "jsonrpc": "2.0",
-        "id": 40,
-        "method": "daemons.logs",
-        "params": {
-          "id": "dev.pocket-nexus.link-channel",
-          "tail": 1
-        }
       },
-      "response": {
-        "jsonrpc": "2.0",
-        "id": 40,
-        "result": {
-          "lines": [
-            {
-              "at": 1767225600000,
-              "stream": "hub",
-              "text": "installed 0.1.0"
-            }
-          ]
+      "progress": [
+        {
+          "jsonrpc": "2.0",
+          "method": "progress",
+          "params": {
+            "stage": "fetching",
+            "message": "Fetching /tmp/work/applet.",
+            "id": 61
+          }
+        },
+        {
+          "jsonrpc": "2.0",
+          "method": "progress",
+          "params": {
+            "stage": "compiling",
+            "message": "Compiling Weather 0.2.0 for tab5-home.",
+            "id": 61
+          }
         }
-      }
-    },
-    "daemons.remove": {
-      "request": {
-        "jsonrpc": "2.0",
-        "id": 64,
-        "method": "daemons.remove",
-        "params": {
-          "id": "dev.pocket-nexus.link-channel"
-        }
-      },
-      "response": {
-        "jsonrpc": "2.0",
-        "id": 64,
-        "result": {}
-      }
-    },
-    "daemons.restart": {
-      "request": {
-        "jsonrpc": "2.0",
-        "id": 43,
-        "method": "daemons.restart",
-        "params": {
-          "id": "dev.pocket-nexus.link-channel"
-        }
-      },
-      "response": {
-        "jsonrpc": "2.0",
-        "id": 43,
-        "result": {
-          "id": "dev.pocket-nexus.link-channel",
-          "version": "0.1.0",
-          "state": "running",
-          "pid": 4242,
-          "since": 1767225600000,
-          "channels": 0,
-          "lastExit": {
-            "code": 0,
-            "signal": null,
-            "at": 1767225600000
-          },
-          "error": null
-        }
-      }
-    },
-    "daemons.runtime": {
-      "request": {
-        "jsonrpc": "2.0",
-        "id": 38,
-        "method": "daemons.runtime",
-        "params": {
-          "install": null
-        }
-      },
-      "response": {
-        "jsonrpc": "2.0",
-        "id": 38,
-        "result": {
-          "version": "1.4.4",
-          "installed": true,
-          "path": "/usr/local/bin/bun"
-        }
-      }
-    },
-    "daemons.start": {
-      "request": {
-        "jsonrpc": "2.0",
-        "id": 42,
-        "method": "daemons.start",
-        "params": {
-          "id": "dev.pocket-nexus.link-channel"
-        }
-      },
-      "response": {
-        "jsonrpc": "2.0",
-        "id": 42,
-        "result": {
-          "id": "dev.pocket-nexus.link-channel",
-          "version": "0.1.0",
-          "state": "running",
-          "pid": 4242,
-          "since": 1767225600000,
-          "channels": 0,
-          "lastExit": {
-            "code": 0,
-            "signal": null,
-            "at": 1767225600000
-          },
-          "error": null
-        }
-      }
-    },
-    "daemons.stop": {
-      "request": {
-        "jsonrpc": "2.0",
-        "id": 44,
-        "method": "daemons.stop",
-        "params": {
-          "id": "dev.pocket-nexus.link-channel"
-        }
-      },
-      "response": {
-        "jsonrpc": "2.0",
-        "id": 44,
-        "result": {
-          "id": "dev.pocket-nexus.link-channel",
-          "version": "0.1.0",
-          "state": "stopped",
-          "pid": null,
-          "since": 1767225600000,
-          "channels": 0,
-          "lastExit": {
-            "code": 0,
-            "signal": null,
-            "at": 1767225600000
-          },
-          "error": null
-        }
-      }
+      ]
     },
     "devices.forget": {
       "request": {
@@ -633,7 +613,7 @@
         "id": 2,
         "method": "hub.hello",
         "params": {
-          "protocol": 1,
+          "protocol": 2,
           "client": {
             "kind": "gui",
             "name": "Pocket Hub",
@@ -645,7 +625,7 @@
         "jsonrpc": "2.0",
         "id": 2,
         "result": {
-          "protocol": 1,
+          "protocol": 2,
           "hub": {
             "id": "fedcba9876543210",
             "name": "Studio Mac",
@@ -674,13 +654,13 @@
     "hub.shutdown": {
       "request": {
         "jsonrpc": "2.0",
-        "id": 69,
+        "id": 77,
         "method": "hub.shutdown",
         "params": {}
       },
       "response": {
         "jsonrpc": "2.0",
-        "id": 69,
+        "id": 77,
         "result": {}
       }
     },
@@ -802,6 +782,231 @@
               "expires": 1767225900000
             }
           ]
+        }
+      }
+    },
+    "services.install": {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 39,
+        "method": "services.install",
+        "params": {
+          "source": "/path/to/pocket-hub/sdk/service/examples/link-channel"
+        }
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 39,
+        "result": {
+          "id": "dev.pocket-nexus.link-channel",
+          "version": "0.1.0",
+          "state": "stopped",
+          "pid": null,
+          "since": 1767225600000,
+          "channels": 0,
+          "http": null,
+          "resident": false,
+          "lastExit": null,
+          "error": null
+        }
+      },
+      "progress": [
+        {
+          "jsonrpc": "2.0",
+          "method": "progress",
+          "params": {
+            "stage": "installing",
+            "message": "Installing the service package /path/to/pocket-hub/sdk/service/examples/link-channel.",
+            "id": 39
+          }
+        }
+      ]
+    },
+    "services.list": {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 41,
+        "method": "services.list",
+        "params": {}
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 41,
+        "result": {
+          "services": [
+            {
+              "id": "dev.pocket-nexus.hub.store",
+              "version": "0.2.3",
+              "state": "stopped",
+              "pid": null,
+              "since": 1767225600000,
+              "channels": 0,
+              "http": "store",
+              "resident": false,
+              "lastExit": null,
+              "error": null
+            },
+            {
+              "id": "dev.pocket-nexus.link-channel",
+              "version": "0.1.0",
+              "state": "running",
+              "pid": 4242,
+              "since": 1767225600000,
+              "channels": 1,
+              "http": null,
+              "resident": false,
+              "lastExit": null,
+              "error": null
+            }
+          ]
+        }
+      }
+    },
+    "services.logs": {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 40,
+        "method": "services.logs",
+        "params": {
+          "id": "dev.pocket-nexus.link-channel",
+          "tail": 1
+        }
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 40,
+        "result": {
+          "lines": [
+            {
+              "at": 1767225600000,
+              "stream": "hub",
+              "text": "installed 0.1.0"
+            }
+          ]
+        }
+      }
+    },
+    "services.remove": {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 72,
+        "method": "services.remove",
+        "params": {
+          "id": "dev.pocket-nexus.link-channel"
+        }
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 72,
+        "result": {}
+      }
+    },
+    "services.restart": {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 43,
+        "method": "services.restart",
+        "params": {
+          "id": "dev.pocket-nexus.link-channel"
+        }
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 43,
+        "result": {
+          "id": "dev.pocket-nexus.link-channel",
+          "version": "0.1.0",
+          "state": "running",
+          "pid": 4242,
+          "since": 1767225600000,
+          "channels": 0,
+          "http": null,
+          "resident": false,
+          "lastExit": {
+            "code": 0,
+            "signal": null,
+            "at": 1767225600000
+          },
+          "error": null
+        }
+      }
+    },
+    "services.runtime": {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 38,
+        "method": "services.runtime",
+        "params": {
+          "install": null
+        }
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 38,
+        "result": {
+          "version": "1.4.4",
+          "installed": true,
+          "path": "/usr/local/bin/bun"
+        }
+      }
+    },
+    "services.start": {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 42,
+        "method": "services.start",
+        "params": {
+          "id": "dev.pocket-nexus.link-channel"
+        }
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 42,
+        "result": {
+          "id": "dev.pocket-nexus.link-channel",
+          "version": "0.1.0",
+          "state": "running",
+          "pid": 4242,
+          "since": 1767225600000,
+          "channels": 0,
+          "http": null,
+          "resident": false,
+          "lastExit": {
+            "code": 0,
+            "signal": null,
+            "at": 1767225600000
+          },
+          "error": null
+        }
+      }
+    },
+    "services.stop": {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 44,
+        "method": "services.stop",
+        "params": {
+          "id": "dev.pocket-nexus.link-channel"
+        }
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 44,
+        "result": {
+          "id": "dev.pocket-nexus.link-channel",
+          "version": "0.1.0",
+          "state": "stopped",
+          "pid": null,
+          "since": 1767225600000,
+          "channels": 0,
+          "http": null,
+          "resident": false,
+          "lastExit": {
+            "code": 0,
+            "signal": null,
+            "at": 1767225600000
+          },
+          "error": null
         }
       }
     },
@@ -1272,40 +1477,11 @@
     }
   },
   "events": {
-    "daemon.changed": {
+    "applets.changed": {
       "jsonrpc": "2.0",
       "method": "event",
       "params": {
-        "topic": "daemon.changed",
-        "daemon": {
-          "id": "dev.pocket-nexus.link-channel",
-          "version": "0.1.0",
-          "state": "stopped",
-          "pid": null,
-          "since": 1767225600000,
-          "channels": 0,
-          "lastExit": null,
-          "error": null
-        }
-      }
-    },
-    "daemon.log": {
-      "jsonrpc": "2.0",
-      "method": "event",
-      "params": {
-        "topic": "daemon.log",
-        "id": "dev.pocket-nexus.link-channel",
-        "at": 1767225600000,
-        "stream": "hub",
-        "text": "installed 0.1.0"
-      }
-    },
-    "daemon.removed": {
-      "jsonrpc": "2.0",
-      "method": "event",
-      "params": {
-        "topic": "daemon.removed",
-        "id": "dev.pocket-nexus.link-channel"
+        "topic": "applets.changed"
       }
     },
     "device.changed": {
@@ -1475,6 +1651,44 @@
         ]
       }
     },
+    "service.changed": {
+      "jsonrpc": "2.0",
+      "method": "event",
+      "params": {
+        "topic": "service.changed",
+        "service": {
+          "id": "dev.pocket-nexus.link-channel",
+          "version": "0.1.0",
+          "state": "stopped",
+          "pid": null,
+          "since": 1767225600000,
+          "channels": 0,
+          "http": null,
+          "resident": false,
+          "lastExit": null,
+          "error": null
+        }
+      }
+    },
+    "service.log": {
+      "jsonrpc": "2.0",
+      "method": "event",
+      "params": {
+        "topic": "service.log",
+        "id": "dev.pocket-nexus.link-channel",
+        "at": 1767225600000,
+        "stream": "hub",
+        "text": "installed 0.1.0"
+      }
+    },
+    "service.removed": {
+      "jsonrpc": "2.0",
+      "method": "event",
+      "params": {
+        "topic": "service.removed",
+        "id": "dev.pocket-nexus.link-channel"
+      }
+    },
     "store.changed": {
       "jsonrpc": "2.0",
       "method": "event",
@@ -1533,6 +1747,27 @@
         }
       }
     },
+    "applet": {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 62,
+        "method": "applets.update",
+        "params": {
+          "applet": "com.example.weather"
+        }
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 62,
+        "error": {
+          "code": 1,
+          "message": "The applet /tmp/work/applet could not be installed: for 3ds-dev: 3ds-dev does not provide input.touch, which the applet needs\nfor tab5-home: tab5-home does not provide input.touch, which the applet needs.",
+          "data": {
+            "kind": "applet"
+          }
+        }
+      }
+    },
     "busy": {
       "request": {
         "jsonrpc": "2.0",
@@ -1578,28 +1813,6 @@
           "message": "The call was cancelled.",
           "data": {
             "kind": "cancelled"
-          }
-        }
-      }
-    },
-    "daemon": {
-      "request": {
-        "jsonrpc": "2.0",
-        "id": 67,
-        "method": "daemons.start",
-        "params": {
-          "id": "dev.test.broken"
-        }
-      },
-      "response": {
-        "jsonrpc": "2.0",
-        "id": 67,
-        "error": {
-          "code": 1,
-          "message": "The daemon did not start: the process exited before its daemon.hello (exited with code 3).",
-          "data": {
-            "kind": "daemon",
-            "id": "dev.test.broken"
           }
         }
       }
@@ -1736,6 +1949,28 @@
           "data": {
             "kind": "release",
             "reason": "not_found"
+          }
+        }
+      }
+    },
+    "service": {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 75,
+        "method": "services.start",
+        "params": {
+          "id": "dev.test.broken"
+        }
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 75,
+        "error": {
+          "code": 1,
+          "message": "The service did not start: the process exited before its service.hello (exited with code 3).",
+          "data": {
+            "kind": "service",
+            "id": "dev.test.broken"
           }
         }
       }

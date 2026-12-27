@@ -261,7 +261,16 @@ impl AppletStore {
         if loopback(&config.base_url) {
             builder = builder.no_proxy();
         }
-        let http = builder.build().map_err(|error| format!("the HTTP client cannot start: {error}"))?;
+        // The cause is in the sources ("No CA certificates were loaded from the system").
+        let http = builder.build().map_err(|error| {
+            let mut text = format!("the HTTP client cannot start: {error}");
+            let mut source = std::error::Error::source(&error);
+            while let Some(cause) = source {
+                text.push_str(&format!(": {cause}"));
+                source = cause.source();
+            }
+            text
+        })?;
         let held = std::fs::read(config.cache.join("catalog.json")).ok().and_then(|bytes| serde_json::from_slice::<Catalog>(&bytes).ok());
         let store = Arc::new(Self {
             config,
