@@ -13,9 +13,12 @@ const MAX_MANIFEST_BYTES: u64 = 16 * 1024;
 const MAX_ID_BYTES: usize = 128;
 const MAX_VERSION_BYTES: usize = 64;
 const MAX_ENTRY_BYTES: usize = 1024;
+const MAX_HTTP_NAME_BYTES: usize = 32;
+/// Names in `https://companion.pocket/<name>/` Hub keeps for itself.
+const RESERVED_HTTP_NAMES: [&str; 1] = ["hub"];
 pub const DEFAULT_IDLE_SECONDS: u64 = 30;
-/// A process may stay up idle for at most a day: one that never idles out is
-/// a resident program, which a service is not.
+/// A process that is to stay up says so (`resident`); one that stops when it
+/// is idle waits a day at most.
 const MAX_IDLE_SECONDS: u64 = 86_400;
 
 /// A checked manifest.
@@ -27,6 +30,10 @@ pub struct Manifest {
     /// Relative to the package root, with `/` separators, inside the package.
     pub entry: String,
     pub idle_seconds: u64,
+    /// The name in `https://companion.pocket/<name>/…` it answers, for any applet.
+    pub http: Option<String>,
+    /// Runs as long as Hub does.
+    pub resident: bool,
 }
 
 /// The file as written. Unknown fields are refused: a field this Hub does not
@@ -40,6 +47,10 @@ struct RawManifest {
     entry: String,
     #[serde(default)]
     idle_seconds: Option<u64>,
+    #[serde(default)]
+    http: Option<String>,
+    #[serde(default)]
+    resident: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -64,6 +75,19 @@ pub enum ManifestError {
     EntryMissing(String),
     #[error("idleSeconds {0} is not between 1 and {MAX_IDLE_SECONDS}")]
     Idle(u64),
+    #[error("idleSeconds is for a service that stops when it is idle; a resident one does not")]
+    ResidentIdle,
+    #[error("http {0:?}: 1 to {MAX_HTTP_NAME_BYTES} bytes of a-z 0-9 -, beginning with a letter or digit, and not `hub`")]
+    HttpName(String),
+}
+
+/// Whether `name` may be a service's name in `https://companion.pocket/<name>/`.
+pub fn valid_http_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_HTTP_NAME_BYTES
+        && !name.starts_with('-')
+        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !RESERVED_HTTP_NAMES.contains(&name)
 }
 
 /// Whether `id` is an applet id a service may have (§1). `.` and `..` are
@@ -193,8 +217,14 @@ impl Manifest {
         if !(1..=MAX_IDLE_SECONDS).contains(&idle_seconds) {
             return Err(ManifestError::Idle(idle_seconds));
         }
+        if raw.resident && raw.idle_seconds.is_some() {
+            return Err(ManifestError::ResidentIdle);
+        }
+        if let Some(name) = raw.http.as_ref().filter(|name| !valid_http_name(name)) {
+            return Err(ManifestError::HttpName(name.clone()));
+        }
         let entry = entry.to_str().ok_or_else(|| ManifestError::EntryPath(raw.entry.clone()))?.to_owned();
-        Ok(Self { id: raw.id, version: raw.version, entry, idle_seconds })
+        Ok(Self { id: raw.id, version: raw.version, entry, idle_seconds, http: raw.http, resident: raw.resident })
     }
 }
 
@@ -215,6 +245,14 @@ mod tests {
     }
 
     #[test]
+    fn a_resident_service_with_an_address_is_read() {
+        let manifest = parse(r#"{"service":1,"id":"a","version":"1.0.0","entry":"d.ts","http":"key-value2","resident":true}"#).unwrap();
+        assert_eq!((manifest.http.as_deref(), manifest.resident), (Some("key-value2"), true));
+        let plain = parse(r#"{"service":1,"id":"a","version":"1.0.0","entry":"d.ts"}"#).unwrap();
+        assert_eq!((plain.http, plain.resident), (None, false));
+    }
+
+    #[test]
     fn every_bad_field_is_refused() {
         let with = |field: &str| parse(&format!(r#"{{"service":1,"id":"a","version":"1.0.0","entry":"d.ts",{field}}}"#));
         assert_eq!(parse(r#"{"service":2,"id":"a","version":"1.0.0","entry":"d.ts"}"#), Err(ManifestError::Version(2)));
@@ -225,6 +263,11 @@ mod tests {
         assert!(matches!(with(r#""idleSeconds":0"#), Err(ManifestError::Idle(0))));
         assert!(matches!(with(r#""idleSeconds":86401"#), Err(ManifestError::Idle(_))));
         assert!(matches!(with(r#""idleSeconds":-1"#), Err(ManifestError::Malformed(_))));
+        assert_eq!(with(r#""resident":true,"idleSeconds":60"#), Err(ManifestError::ResidentIdle));
+        assert!(with(r#""resident":false,"idleSeconds":60"#).is_ok());
+        for name in ["", "hub", "-a", "Lody", "a_b", "a.b", "a/b", &"x".repeat(33)] {
+            assert_eq!(with(&format!(r#""http":"{name}""#)), Err(ManifestError::HttpName(name.to_owned())), "{name}");
+        }
         for id in ["", ".", "..", "a/b", "a b", "ü", &"x".repeat(129)] {
             let json = format!(r#"{{"service":1,"id":{},"version":"1.0.0","entry":"d.ts"}}"#, serde_json::to_string(id).unwrap());
             assert!(matches!(parse(&json), Err(ManifestError::Id(_))), "{id:?}");

@@ -621,6 +621,8 @@
           "pid": null,
           "since": 1767225600000,
           "channels": 0,
+          "http": null,
+          "resident": false,
           "lastExit": null,
           "error": null
         }
@@ -650,12 +652,26 @@
         "result": {
           "services": [
             {
+              "id": "dev.pocket-nexus.hub.store",
+              "version": "0.2.3",
+              "state": "stopped",
+              "pid": null,
+              "since": 1767225600000,
+              "channels": 0,
+              "http": "store",
+              "resident": false,
+              "lastExit": null,
+              "error": null
+            },
+            {
               "id": "dev.pocket-nexus.link-channel",
               "version": "0.1.0",
               "state": "running",
               "pid": 4242,
               "since": 1767225600000,
               "channels": 1,
+              "http": null,
+              "resident": false,
               "lastExit": null,
               "error": null
             }
@@ -721,6 +737,8 @@
           "pid": 4242,
           "since": 1767225600000,
           "channels": 0,
+          "http": null,
+          "resident": false,
           "lastExit": {
             "code": 0,
             "signal": null,
@@ -768,6 +786,8 @@
           "pid": 4242,
           "since": 1767225600000,
           "channels": 0,
+          "http": null,
+          "resident": false,
           "lastExit": {
             "code": 0,
             "signal": null,
@@ -796,6 +816,8 @@
           "pid": null,
           "since": 1767225600000,
           "channels": 0,
+          "http": null,
+          "resident": false,
           "lastExit": {
             "code": 0,
             "signal": null,
@@ -1451,6 +1473,8 @@
           "pid": null,
           "since": 1767225600000,
           "channels": 0,
+          "http": null,
+          "resident": false,
           "lastExit": null,
           "error": null
         }

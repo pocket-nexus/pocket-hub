@@ -379,6 +379,8 @@ pub fn service(status: &ServiceStatus, installed: Option<&InstalledService>) -> 
         pid: status.pid,
         since: status.since.or_else(|| installed.map(|service| service.installed_at)),
         channels: status.channels as u32,
+        http: installed.and_then(|service| service.http.clone()),
+        resident: installed.is_some_and(|service| service.resident),
         last_exit: status.last_exit.as_ref().map(|exit| api::LastExit { code: exit.code, signal: exit.signal.map(signal_name), at: exit.at }),
         error: if status.state == ServiceState::Failed { status.last_error.clone() } else { None },
     }

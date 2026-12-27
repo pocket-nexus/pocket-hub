@@ -9,13 +9,31 @@
 //! - Dropping the future hub-core holds is the cancel: the supervisor's open
 //!   drops its pending count and its ticket with it.
 //! - `OpenError::NoService` → `ChannelOpenError::NoService`, `Busy` → `Busy`.
+//!
+//! And as what `net.http` (`hub-net`) finds behind
+//! `https://companion.pocket/<name>/…`: a request holds a lease of the service
+//! until its response has been read.
 
 use std::sync::Arc;
 
 use pocket_hub_core::{BoxFuture, ChannelHost, ChannelOffer, ChannelOpenError, ChannelStream};
+use pocket_hub_net::{ServiceAddress, ServiceError, Services};
 use pocket_hub_services::{OpenError, Supervisor};
 
 pub struct ServiceHost(pub Arc<Supervisor>);
+
+impl Services for ServiceHost {
+    fn reach(&self, name: &str) -> BoxFuture<'static, Result<ServiceAddress, ServiceError>> {
+        let (supervisor, name) = (self.0.clone(), name.to_owned());
+        Box::pin(async move {
+            match supervisor.open_http(&name).await {
+                Ok(lease) => Ok(ServiceAddress { socket: lease.socket().to_path_buf(), lease: Box::new(lease) }),
+                Err(OpenError::NoService) => Err(ServiceError::Unknown),
+                Err(OpenError::Busy(why)) => Err(ServiceError::NotRunning(why)),
+            }
+        })
+    }
+}
 
 impl ChannelHost for ServiceHost {
     fn open(&self, offer: ChannelOffer) -> BoxFuture<'static, Result<ChannelStream, ChannelOpenError>> {

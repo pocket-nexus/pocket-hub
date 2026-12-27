@@ -1466,6 +1466,7 @@ dependencies = [
  "serde",
  "serde_json",
  "system-configuration",
+ "tempfile",
  "thiserror",
  "tokio",
  "tokio-rustls",

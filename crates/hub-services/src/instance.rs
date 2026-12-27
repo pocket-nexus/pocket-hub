@@ -7,7 +7,7 @@
 //! control connection (the lease), or the process's own exit — the task
 //! reaps it, kills what is left of its process group, shuts its channel
 //! connections down and records how it ended. It never starts the process
-//! again: only the next open does.
+//! again: the next open does, and for a resident service the supervisor.
 
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -92,6 +92,8 @@ pub(crate) fn spawn(inner: &Arc<Inner>, entry: &mut Entry, service: &InstalledSe
         tracing::warn!(app = %service.id, %error, "the service SDK could not be linked into the package");
     }
     let token = random_hex();
+    // A path of its own for each start: nothing connects to an old process's.
+    let http = service.http.is_some().then(|| inner.config.http_socket(&token));
     let mut command = Command::new(bun);
     // `./` makes Bun run the file even when package.json has a script of the
     // same name; `--no-install` keeps Bun from fetching packages the
@@ -108,6 +110,7 @@ pub(crate) fn spawn(inner: &Arc<Inner>, entry: &mut Entry, service: &InstalledSe
         .env("POCKET_SERVICE_TOKEN", &token)
         .env("POCKET_SERVICE_ID", &service.id)
         .env("POCKET_SERVICE_DATA", &service.data)
+        .envs(http.iter().map(|path| ("POCKET_SERVICE_HTTP", path)))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -150,7 +153,8 @@ pub(crate) fn spawn(inner: &Arc<Inner>, entry: &mut Entry, service: &InstalledSe
         hello: Some(hello_rx),
         cmd: cmd_rx,
         phase: phase_tx,
-        idle,
+        idle: (!service.resident).then_some(idle),
+        http: http.clone(),
         started: Instant::now(),
         running: false,
     };
@@ -162,6 +166,7 @@ pub(crate) fn spawn(inner: &Arc<Inner>, entry: &mut Entry, service: &InstalledSe
         pid,
         phase: phase_rx,
         cmd: cmd_tx,
+        http,
         hello: Some(hello_tx),
         channels: Default::default(),
         pending: 0,
@@ -181,7 +186,10 @@ struct Task {
     hello: Option<oneshot::Receiver<Result<UnixStream, String>>>,
     cmd: mpsc::UnboundedReceiver<Cmd>,
     phase: watch::Sender<Phase>,
-    idle: Duration,
+    /// None for a resident service.
+    idle: Option<Duration>,
+    /// The socket it answers HTTP on, removed when it ends.
+    http: Option<PathBuf>,
     started: Instant,
     /// The service reached `service.ready`.
     running: bool,
@@ -330,11 +338,12 @@ impl Task {
     /// Sets the idle timer `idle` from now when no channel is open and no
     /// open waits; whether it is armed.
     fn arm(&self, idle: std::pin::Pin<&mut tokio::time::Sleep>) -> bool {
-        if self.is_idle() {
-            idle.reset(tokio::time::Instant::now() + self.idle);
-            true
-        } else {
-            false
+        match self.idle {
+            Some(wait) if self.is_idle() => {
+                idle.reset(tokio::time::Instant::now() + wait);
+                true
+            }
+            _ => false,
         }
     }
 
@@ -411,6 +420,9 @@ impl Task {
         for pump in self.pumps.drain(..) {
             let _ = tokio::time::timeout(Duration::from_secs(1), pump).await;
         }
+        if let Some(http) = &self.http {
+            let _ = std::fs::remove_file(http);
+        }
         let ended = match outcome.status {
             Some(status) => match (status.code(), status.signal()) {
                 (Some(code), _) => format!("exited with code {code}"),
@@ -456,6 +468,7 @@ impl Task {
             }
         });
         let _ = self.phase.send(Phase::Down(why));
+        self.inner.residents.notify_one();
 
         // A version replaced while this process ran is removed now.
         if let Some(current) = self.inner.registry.get(&self.app)

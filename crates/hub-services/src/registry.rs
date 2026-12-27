@@ -38,6 +38,10 @@ pub struct InstalledService {
     pub version: String,
     pub entry: String,
     pub idle_seconds: u64,
+    /// The name in `https://companion.pocket/<name>/…` it answers.
+    pub http: Option<String>,
+    /// Runs as long as Hub does.
+    pub resident: bool,
     /// The package folder: the process's working directory.
     pub dir: PathBuf,
     /// The service's data folder (`POCKET_SERVICE_DATA`).
@@ -76,6 +80,8 @@ pub enum InstallError {
     Archive(#[from] ArchiveError),
     #[error(transparent)]
     Manifest(#[from] ManifestError),
+    #[error("{0} already answers https://companion.pocket/{1}/; remove it first")]
+    HttpNameTaken(String, String),
     #[error(transparent)]
     Runtime(#[from] RuntimeError),
     #[error("`bun install --frozen-lockfile` failed ({status}):\n{output}")]
@@ -164,6 +170,8 @@ impl Registry {
                 version: manifest.version,
                 entry: manifest.entry,
                 idle_seconds: manifest.idle_seconds,
+                http: manifest.http,
+                resident: manifest.resident,
                 dir,
                 data: self.data_dir(id),
                 installed_at: current.installed_at,
@@ -185,6 +193,11 @@ impl Registry {
         let mut list: Vec<_> = entries.flatten().filter_map(|entry| self.get(&entry.file_name().to_string_lossy())).collect();
         list.sort_by(|a, b| a.id.cmp(&b.id));
         list
+    }
+
+    /// The service that answers `https://companion.pocket/<name>/…`.
+    pub fn by_http(&self, name: &str) -> Option<InstalledService> {
+        self.list().into_iter().find(|service| service.http.as_deref() == Some(name))
     }
 
     /// Installs the package in `source`, a folder or a `.tar.gz` (`.tgz`),
@@ -226,6 +239,11 @@ impl Registry {
         }
         let root = package_root(&unpacked);
         let manifest = Manifest::read(&root)?;
+        if let Some(name) = &manifest.http
+            && let Some(other) = self.by_http(name).filter(|other| other.id != manifest.id)
+        {
+            return Err(InstallError::HttpNameTaken(other.id, name.clone()));
+        }
 
         let dependencies = if !root.join("package.json").is_file() {
             DependencyInstall::None
@@ -262,6 +280,8 @@ impl Registry {
             version: manifest.version,
             entry: manifest.entry,
             idle_seconds: manifest.idle_seconds,
+            http: manifest.http,
+            resident: manifest.resident,
             dir: dest,
             data: self.data_dir(&manifest.id),
             installed_at,

@@ -11,6 +11,13 @@
 //   export default service;
 //   if (import.meta.main) await serve(service);
 //
+// A service with an "http" name in its manifest answers requests of any applet
+// to https://companion.pocket/<name>/…:
+//
+//   const service: Service = {
+//     fetch: (request, { applet }) => Response.json({ hello: applet }),
+//   };
+//
 // The names mirror the reference service API of PocketJS
 // (tools/pocket-link/v2/peer.ts, hub.ts, daemon.ts), with service where the
 // reference says daemon and ServiceError for its LinkError, so a service
@@ -29,6 +36,7 @@ export { ServiceError, type Json } from "./errors.ts";
 export { StreamReader, StreamWriter } from "./streams.ts";
 export {
   SERVICE_PROTOCOL,
+  type Requester,
   type Service,
   type ServiceContext,
   type ServiceFactory,

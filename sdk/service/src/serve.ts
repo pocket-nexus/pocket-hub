@@ -34,12 +34,27 @@ export interface ServiceContext {
   data: string;
 }
 
-/** The computer side of one applet (the reference's `Daemon`). */
+/** Who sent an HTTP request: what Hub knows of it, never what the applet says. */
+export interface Requester {
+  /** The applet id, asserted by the device's runtime. */
+  applet: string;
+  /** The device id, authenticated by the link. */
+  device: string;
+}
+
+/** A program on the computer that applets use: over a channel, over HTTP, or both. */
 export interface Service {
   /** When present, `serve` says `service.hello` only once it resolves; Hub holds the device's `channel.open` meanwhile. */
   ready?: Promise<void>;
+  /**
+   * Answers `https://companion.pocket/<http>/…` for any applet, where `http` is
+   * the name in the manifest (docs/SERVICE-PROTOCOL.md §6). The request's path is
+   * what follows the name. A response may take up to the request's own timeout
+   * (120 s at most), so a service can hold a request until it has news.
+   */
+  fetch?(request: Request, from: Requester): Response | Promise<Response>;
   /** One call per accepted channel: the service's end of it. Handlers registered before it returns (or before its promise resolves) see the channel's first frames. */
-  attach(channel: AppletChannel, info: ServiceInfo): void | Promise<void>;
+  attach?(channel: AppletChannel, info: ServiceInfo): void | Promise<void>;
   /** Hub stops the service (`service.stop`), or the control connection closed. The channels close after it returns. */
   stop?(): void | Promise<void>;
 }
@@ -56,6 +71,8 @@ export interface RunOptions {
   app: string;
   /** The service's data folder (POCKET_SERVICE_DATA). */
   data: string;
+  /** The Unix socket to answer HTTP on (POCKET_SERVICE_HTTP); set when the manifest has an `http` name. */
+  http?: string;
   /** The context's `log`; standard output by default. */
   log?: (line: string) => void;
   /** The SDK's own diagnostics; standard error by default. */
@@ -81,10 +98,35 @@ const defaultDiag = (line: string) => void process.stderr.write(`[pocket-hub ser
 
 async function makeService(service: Service | ServiceFactory, context: ServiceContext): Promise<Service> {
   const made = typeof service === "function" ? await service(context) : service;
-  if (made === null || typeof made !== "object" || typeof made.attach !== "function") {
-    throw new Error("no service: the default export is a service with attach(), or a function that returns one");
+  if (made === null || typeof made !== "object" || (typeof made.attach !== "function" && typeof made.fetch !== "function")) {
+    throw new Error("no service: the default export is a service with attach() or fetch(), or a function that returns one");
   }
   return made;
+}
+
+/** Longer than the longest request Hub sends (120 s), so Bun ends none of them for being quiet. */
+const HTTP_IDLE_S = 150;
+
+/** Answers HTTP on the socket Hub sends the applets' requests to. */
+function listen(service: Service, socket: string, diag: (line: string) => void): Bun.Server<undefined> {
+  if (service.fetch === undefined) throw new Error('pocket.service.json has an "http" name and the service has no fetch()');
+  const options = {
+    unix: socket,
+    idleTimeout: HTTP_IDLE_S,
+    async fetch(request: Request) {
+      const from: Requester = { applet: request.headers.get("pocket-applet") ?? "", device: request.headers.get("pocket-device") ?? "" };
+      try {
+        return await service.fetch!(request, from);
+      } catch (error) {
+        // The path and no query: a query may hold what the owner typed.
+        diag(`${request.method} ${new URL(request.url).pathname} failed: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`);
+        return Response.json({ error: "the service failed" }, { status: 500 });
+      }
+    },
+  };
+  // Bun's types leave `idleTimeout` out for a Unix socket. Bun applies it there
+  // too, and without it closes a request that is quiet for 10 s.
+  return Bun.serve(options as unknown as Bun.Serve.Options<undefined>);
 }
 
 interface Offer extends ServiceInfo {
@@ -126,10 +168,12 @@ export function runService(serviceOrFactory: Service | ServiceFactory, options: 
   let stopping = false;
   let service: Service | null = null;
   let control: Connection | null = null;
+  let web: Bun.Server<undefined> | null = null;
 
   const end = (code: number) => {
     if (finished) return;
     finished = true;
+    void web?.stop(true);
     control?.destroy();
     for (const connection of pending) connection.destroy();
     finish(code);
@@ -213,6 +257,7 @@ export function runService(serviceOrFactory: Service | ServiceFactory, options: 
           opened.frames(frames.slice(i + 1));
           let attached: void | Promise<void>;
           try {
+            if (service!.attach === undefined) throw new Error("this service takes no channels");
             attached = service!.attach(opened, { ...info });
           } catch (error) {
             diag(`attach() failed: ${asServiceError(error).message}`);
@@ -247,6 +292,8 @@ export function runService(serviceOrFactory: Service | ServiceFactory, options: 
     try {
       service = await makeService(serviceOrFactory, context);
       if (service.ready !== undefined) await service.ready;
+      if (options.http !== undefined) web = listen(service, options.http, diag);
+      else if (service.attach === undefined) throw new Error('fetch() needs an "http" name in pocket.service.json');
     } catch (error) {
       diag(`the service failed to start: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`);
       return end(1);
@@ -318,7 +365,7 @@ export function runService(serviceOrFactory: Service | ServiceFactory, options: 
 
 /**
  * The entry point of a service package. Reads POCKET_SERVICE_SOCKET,
- * _TOKEN, _ID and _DATA, runs the service, and exits the process with 0
+ * _TOKEN, _ID, _DATA and _HTTP, runs the service, and exits the process with 0
  * after `service.stop` or when the control connection closes, with 1 when Hub
  * refuses it or it fails to start. A rejected promise nobody handled is
  * logged and does not end the process: one handler's mistake must not close
@@ -337,7 +384,8 @@ export async function serve(serviceOrFactory: Service | ServiceFactory): Promise
   process.on("unhandledRejection", (reason: unknown) => {
     defaultDiag(`unhandled rejection: ${reason instanceof Error ? (reason.stack ?? reason.message) : String(reason)}`);
   });
-  const run = runService(serviceOrFactory, { socket, token, app, data });
+  const http = env.POCKET_SERVICE_HTTP;
+  const run = runService(serviceOrFactory, { socket, token, app, data, ...(http ? { http } : {}) });
   const code = await run.done;
   process.exit(code);
 }

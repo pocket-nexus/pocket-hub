@@ -14,6 +14,7 @@
 //! - `sdk`: the service SDK Hub provides to its services.
 //! - `logging`: the size-bounded log file.
 
+mod bundled;
 mod core;
 mod handlers;
 mod host;

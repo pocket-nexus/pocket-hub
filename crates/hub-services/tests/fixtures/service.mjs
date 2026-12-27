@@ -62,6 +62,10 @@ if (cfg.mode === "silent") {
   await new Promise(() => {});
 }
 
+if (env.POCKET_SERVICE_HTTP) {
+  Bun.serve({ unix: env.POCKET_SERVICE_HTTP, fetch: (request) => new Response(`${process.pid} ${new URL(request.url).pathname}`) });
+}
+
 const control = net.createConnection(socketPath);
 control.on("connect", () => {
   control.write(jsonFrame(HANDSHAKE, {
@@ -79,6 +83,7 @@ control.on("close", () => {
 readFrames(control, (f) => {
   const message = JSON.parse(f.payload.toString());
   console.log(`control ${message.t}`);
+  if (message.t === "service.ready" && cfg.dieAfterReadyMs) setTimeout(() => { console.log("dying"); process.exit(5); }, cfg.dieAfterReadyMs);
   if (message.t === "service.refused") {
     console.log(`refused: ${message.message}`);
     process.exit(4);

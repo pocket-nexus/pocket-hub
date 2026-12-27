@@ -502,6 +502,8 @@ pub fn config(overrides: &[(&str, SocketAddr)]) -> NetConfig {
 pub struct Linked {
     pub hub: Hub,
     pub device: Device,
+    /// The device's id.
+    pub id: String,
 }
 
 /// A Hub serving net.http with `config`, and the reference device linked to it.
@@ -517,7 +519,7 @@ pub async fn linked(config: NetConfig, device: Value) -> Linked {
     let mut device = Device::spawn(&hub, &device_dir, device).await;
     hub.linked(&id).await;
     let _ = device.expect("linked").await;
-    Linked { hub, device }
+    Linked { hub, device, id }
 }
 
 impl Linked {

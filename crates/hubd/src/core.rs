@@ -124,6 +124,8 @@ impl Core {
         config.timings.idle_override = options.service_idle;
         let supervisor = Arc::new(Supervisor::new(config).await.map_err(|error| StartError::Other(format!("Pocket Hub cannot start its service supervisor: {error}.")))?);
 
+        crate::bundled::install(&home, &supervisor).await;
+
         let endpoint_config = EndpointConfig { timing: Timing {
                 mutex_wait: options.mutex_wait,
                 silence: options.link_silence,
@@ -133,8 +135,13 @@ impl Core {
             }, beacons: options.beacons, ..EndpointConfig::default() };
         // net.http (§6.5): Hub performs an applet's HTTP requests for a
         // device, under the destination policy, with the environment's or the
-        // system's proxy settings.
-        let net = pocket_hub_net::NetProvider::new(pocket_hub_net::NetConfig { overrides: options.net_overrides.clone(), ..pocket_hub_net::NetConfig::default() });
+        // system's proxy settings, and hands those for
+        // `https://companion.pocket/<name>/…` to the service of that name.
+        let net = pocket_hub_net::NetProvider::new(pocket_hub_net::NetConfig {
+            overrides: options.net_overrides.clone(),
+            services: Some(Arc::new(ServiceHost(supervisor.clone()))),
+            ..pocket_hub_net::NetConfig::default()
+        });
         // The applet store: its cache under the home, the packages of the
         // paired devices' targets kept ready for their store pages.
         let mut store_config = StoreConfig::new(&options.store_url, home.join("cache").join("store"));

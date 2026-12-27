@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::json;
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::channel::{make_stream, ChannelInfo, ChannelLease, ChannelStream};
@@ -182,10 +182,13 @@ pub(crate) struct Instance {
     pub pid: u32,
     pub phase: watch::Receiver<Phase>,
     pub cmd: mpsc::UnboundedSender<Cmd>,
+    /// The socket it answers HTTP on (§6).
+    pub http: Option<PathBuf>,
     /// Taken by the connection whose `service.hello` carries the token.
     pub hello: Option<oneshot::Sender<Result<UnixStream, String>>>,
     pub channels: HashMap<u64, ChannelSlot>,
-    /// Opens between their wait for this process and their channel.
+    /// Opens between their wait for this process and their channel, and HTTP
+    /// requests not answered to their end.
     pub pending: usize,
     /// A stop was asked for; new opens wait for it to end and start anew.
     pub stopping: bool,
@@ -206,6 +209,9 @@ pub(crate) struct Entry {
     /// Failed starts in a row.
     pub failures: u32,
     pub hold_until: Option<Instant>,
+    /// Its owner stopped it: a resident service stays down until its owner,
+    /// a request or Hub's next start starts it.
+    pub stopped_by_owner: bool,
 }
 
 struct Ticket {
@@ -228,6 +234,8 @@ pub(crate) struct Inner {
     pub events: broadcast::Sender<ServiceEvent>,
     pub log_lines: broadcast::Sender<LogLine>,
     pub closing: AtomicBool,
+    /// Wakes the task that keeps resident services running.
+    pub residents: Notify,
     serials: AtomicU64,
     /// The socket file as bound, to remove only our own at shutdown.
     socket_id: (u64, u64),
@@ -250,6 +258,7 @@ impl Inner {
             starts: 0,
             failures: 0,
             hold_until: None,
+            stopped_by_owner: false,
         })
     }
 
@@ -342,13 +351,13 @@ impl Inner {
 
 /// Removes an open's claim on its instance when the open ends, however it
 /// ends: the instance may then become idle.
-struct Pending<'a> {
-    inner: &'a Arc<Inner>,
+struct Pending {
+    inner: Arc<Inner>,
     app: String,
     serial: u64,
 }
 
-impl Drop for Pending<'_> {
+impl Drop for Pending {
     fn drop(&mut self) {
         self.inner.update_existing(&self.app, |entry| {
             if let Some(instance) = entry.instance.as_mut().filter(|instance| instance.serial == self.serial) {
@@ -372,10 +381,128 @@ impl Drop for TicketGuard<'_> {
     }
 }
 
+/// A running service's HTTP side, in use until this drops (§6).
+pub struct HttpLease {
+    socket: PathBuf,
+    _pending: Pending,
+}
+
+impl HttpLease {
+    /// The Unix socket the process answers HTTP on.
+    pub fn socket(&self) -> &Path {
+        &self.socket
+    }
+}
+
+/// A connected process of a service, counted as in use until `pending` drops.
+struct Claimed {
+    pending: Pending,
+    cmd: mpsc::UnboundedSender<Cmd>,
+    http: Option<PathBuf>,
+}
+
+/// A connected process of `service` that takes new channels and requests: the
+/// running one, or a new one once a stopping one has ended. `owner` starts it
+/// even while failed starts hold the service off.
+async fn claim(inner: &Arc<Inner>, service: &InstalledService, owner: bool) -> Result<Claimed, String> {
+    let app = service.id.as_str();
+    let bun = match inner.runtime.available() {
+        Some(bun) => bun,
+        // The download goes on in its own task when this open gives up.
+        None => inner.runtime.ensure().await.map_err(|error| error.to_string())?,
+    };
+    let (claimed, mut phase) = loop {
+        enum Next {
+            Claimed(Claimed, watch::Receiver<Phase>),
+            WaitDown(watch::Receiver<Phase>),
+        }
+        let next = inner.update(app, |entry| -> Result<Next, String> {
+            // Read under the table's lock, which `shutdown` takes after
+            // setting it: no process starts that `shutdown` misses.
+            if inner.closing.load(Ordering::SeqCst) {
+                return Err("Pocket Hub is quitting".into());
+            }
+            if entry.instance.is_none() {
+                if !owner && let Some(until) = entry.hold_until {
+                    let now = Instant::now();
+                    if until > now {
+                        let why = entry.status.last_error.clone().unwrap_or_else(|| "the service failed to start".into());
+                        return Err(format!("{why}; Hub starts it again in {:.1} s", (until - now).as_secs_f32()));
+                    }
+                }
+                let spawned = instance::spawn(inner, entry, service, &bun).map_err(|error| format!("starting the service: {error}"))?;
+                entry.instance = Some(spawned);
+                entry.stopped_by_owner = false;
+            }
+            let instance = entry.instance.as_mut().expect("running or spawned above");
+            if instance.stopping {
+                return Ok(Next::WaitDown(instance.phase.clone()));
+            }
+            instance.pending += 1;
+            let pending = Pending { inner: inner.clone(), app: app.to_owned(), serial: instance.serial };
+            Ok(Next::Claimed(Claimed { pending, cmd: instance.cmd.clone(), http: instance.http.clone() }, instance.phase.clone()))
+        })?;
+        match next {
+            Next::Claimed(claimed, phase) => break (claimed, phase),
+            Next::WaitDown(mut phase) => {
+                let _ = phase.wait_for(|phase| matches!(phase, Phase::Down(_))).await;
+            }
+        }
+    };
+    let ready = phase.wait_for(|phase| !matches!(phase, Phase::Starting)).await.map(|phase| phase.clone());
+    match ready {
+        Ok(Phase::Running) => Ok(claimed),
+        Ok(Phase::Stopping(why) | Phase::Down(why)) => Err(why),
+        _ => Err("the service ended".into()),
+    }
+}
+
+/// Keeps every resident service running: at Hub's start, after an install,
+/// and when its process ends without its owner's stop, after the hold of
+/// failed starts. Woken by `Inner::residents`.
+async fn keep_residents(inner: Arc<Inner>) {
+    loop {
+        let mut next: Option<Instant> = None;
+        for service in inner.registry.list().into_iter().filter(|service| service.resident) {
+            if inner.closing.load(Ordering::SeqCst) {
+                return;
+            }
+            let held = {
+                let table = inner.lock();
+                match table.services.get(&service.id) {
+                    Some(entry) if entry.stopped_by_owner || entry.instance.is_some() => continue,
+                    Some(entry) => entry.hold_until,
+                    None => None,
+                }
+            };
+            let now = Instant::now();
+            let retry = match held {
+                Some(until) if until > now => until,
+                _ => match claim(&inner, &service, false).await {
+                    Ok(_) => continue,
+                    // A failed start has set the hold. Another failure, such as
+                    // a Bun that did not download, is tried again in a minute.
+                    Err(why) => {
+                        inner.log(&service.id, &why);
+                        inner.lock().services.get(&service.id).and_then(|entry| entry.hold_until).unwrap_or_else(|| now + inner.config.timings.failure_backoff_max)
+                    }
+                },
+            };
+            next = Some(next.map_or(retry, |next| next.min(retry)));
+        }
+        let wait = next.map(|at| at.saturating_duration_since(Instant::now()));
+        tokio::select! {
+            _ = inner.residents.notified() => {}
+            _ = tokio::time::sleep(wait.unwrap_or_default()), if wait.is_some() => {}
+        }
+    }
+}
+
 /// Owns the service socket and every service process.
 pub struct Supervisor {
     inner: Arc<Inner>,
     accept: JoinHandle<()>,
+    residents: JoinHandle<()>,
 }
 
 impl Supervisor {
@@ -383,6 +510,7 @@ impl Supervisor {
     /// file is replaced; a socket another process still serves is refused.
     pub async fn new(config: Config) -> Result<Self, SupervisorError> {
         let (listener, socket_id) = bind(&config.socket)?;
+        config.remove_http_sockets();
         let runtime = BunRuntime::new(&config.home, config.bun_path.clone());
         let registry = Registry::new(&config.home, runtime.clone(), config.timings.install).with_sdk(config.sdk.clone());
         let inner = Arc::new(Inner {
@@ -393,11 +521,13 @@ impl Supervisor {
             events: broadcast::channel(256).0,
             log_lines: broadcast::channel(1024).0,
             closing: AtomicBool::new(false),
+            residents: Notify::new(),
             serials: AtomicU64::new(0),
             socket_id,
         });
         let accept = tokio::spawn(accept_loop(Arc::downgrade(&inner), listener));
-        Ok(Self { inner, accept })
+        let residents = tokio::spawn(keep_residents(inner.clone()));
+        Ok(Self { inner, accept, residents })
     }
 
     pub fn runtime(&self) -> &BunRuntime {
@@ -455,7 +585,8 @@ impl Supervisor {
     /// version keeps running while it has channels and the new version takes
     /// effect at its next start; one with no channel is stopped at once, so
     /// the next open starts the new version. A new package clears the hold
-    /// after failed starts.
+    /// after failed starts. A resident service is started on its new version
+    /// at once, whatever it is doing.
     pub async fn install(&self, source: &Path) -> Result<InstallReport, InstallError> {
         let running: Vec<String> = {
             let table = self.inner.lock();
@@ -464,16 +595,18 @@ impl Supervisor {
         let report = self.inner.registry.install(source, &running).await?;
         let id = report.service.id.clone();
         let version = report.service.version.clone();
+        let resident = report.service.resident;
         let idle_stop = self.inner.update(&id, |entry| {
             entry.status.version = Some(version.clone());
             entry.failures = 0;
             entry.hold_until = None;
             entry.status.retry_at = None;
+            entry.stopped_by_owner = false;
             if entry.status.state == ServiceState::Failed {
                 entry.status.state = ServiceState::Stopped;
             }
             let instance = entry.instance.as_mut()?;
-            if !instance.idle() || instance.stopping {
+            if (!instance.idle() && !resident) || instance.stopping {
                 return None;
             }
             instance.stopping = true;
@@ -485,6 +618,7 @@ impl Supervisor {
         if let Some(mut phase) = idle_stop {
             let _ = phase.wait_for(|phase| matches!(phase, Phase::Down(_))).await;
         }
+        self.inner.residents.notify_one();
         Ok(report)
     }
 
@@ -525,15 +659,8 @@ impl Supervisor {
         let Some(service) = inner.registry.get(&offer.app) else {
             return Err(OpenError::NoService);
         };
-        let (serial, phase, cmd) = self.claim(&service, false).await.map_err(OpenError::Busy)?;
-        let _pending = Pending { inner, app: offer.app.clone(), serial };
-        let mut phase = phase;
-        let ready = phase.wait_for(|phase| !matches!(phase, Phase::Starting)).await.map(|phase| phase.clone());
-        match ready {
-            Ok(Phase::Running) => {}
-            Ok(Phase::Stopping(why) | Phase::Down(why)) => return Err(OpenError::Busy(why)),
-            _ => return Err(OpenError::Busy("the service ended".into())),
-        }
+        let claimed = claim(inner, &service, false).await.map_err(OpenError::Busy)?;
+        let serial = claimed.pending.serial;
 
         let ticket = random_hex();
         let (tx, rx) = oneshot::channel();
@@ -552,7 +679,7 @@ impl Supervisor {
             "payloadLimit": offer.payload_limit,
         });
         let frame = wire::event(&message).map_err(|error| OpenError::Busy(format!("channel.offer: {error}")))?;
-        if cmd.send(Cmd::Offer(frame)).is_err() {
+        if claimed.cmd.send(Cmd::Offer(frame)).is_err() {
             return Err(OpenError::Busy("the service ended".into()));
         }
         let attach = inner.config.timings.attach;
@@ -584,62 +711,18 @@ impl Supervisor {
         Ok(make_stream(stream, lease, info, stop_rx))
     }
 
-    /// A process of `service` that takes new channels: the running one, or a
-    /// new one once a stopping one has ended. Counted as pending until the
-    /// caller's `Pending` drops. `owner` starts even while failed starts hold
-    /// the service off.
-    async fn claim(
-        &self,
-        service: &InstalledService,
-        owner: bool,
-    ) -> Result<(u64, watch::Receiver<Phase>, mpsc::UnboundedSender<Cmd>), String> {
-        let inner = &self.inner;
-        let app = service.id.as_str();
-        let bun = match inner.runtime.available() {
-            Some(bun) => bun,
-            // The download goes on in its own task when this open gives up.
-            None => inner.runtime.ensure().await.map_err(|error| error.to_string())?,
+    /// The HTTP side of the service that answers `https://companion.pocket/<name>/…`,
+    /// started when it does not run. Within `Timings::open_budget`.
+    pub async fn open_http(&self, name: &str) -> Result<HttpLease, OpenError> {
+        let service = self.inner.registry.by_http(name).ok_or(OpenError::NoService)?;
+        let budget = self.inner.config.timings.open_budget;
+        let claimed = match tokio::time::timeout(budget, claim(&self.inner, &service, false)).await {
+            Ok(claimed) => claimed.map_err(OpenError::Busy)?,
+            Err(_) => return Err(OpenError::Busy(format!("it did not start within {} s", budget.as_secs_f32()))),
         };
-        loop {
-            enum Next {
-                Claimed(u64, watch::Receiver<Phase>, mpsc::UnboundedSender<Cmd>),
-                WaitDown(watch::Receiver<Phase>),
-            }
-            let next = inner.update(app, |entry| -> Result<Next, String> {
-                // Read under the table's lock, which `shutdown` takes after
-                // setting it: no process starts that `shutdown` misses.
-                if inner.closing.load(Ordering::SeqCst) {
-                    return Err("Pocket Hub is quitting".into());
-                }
-                if let Some(instance) = entry.instance.as_mut() {
-                    if instance.stopping {
-                        return Ok(Next::WaitDown(instance.phase.clone()));
-                    }
-                    instance.pending += 1;
-                    return Ok(Next::Claimed(instance.serial, instance.phase.clone(), instance.cmd.clone()));
-                }
-                if !owner && let Some(until) = entry.hold_until {
-                    let now = Instant::now();
-                    if until > now {
-                        let why = entry.status.last_error.clone().unwrap_or_else(|| "the service failed to start".into());
-                        return Err(format!("{why}; Hub starts it again in {:.1} s", (until - now).as_secs_f32()));
-                    }
-                }
-                let instance = instance::spawn(inner, entry, service, &bun).map_err(|error| format!("starting the service: {error}"))?;
-                let claimed = Next::Claimed(instance.serial, instance.phase.clone(), instance.cmd.clone());
-                entry.instance = Some(instance);
-                if let Some(instance) = entry.instance.as_mut() {
-                    instance.pending += 1;
-                }
-                Ok(claimed)
-            })?;
-            match next {
-                Next::Claimed(serial, phase, cmd) => return Ok((serial, phase, cmd)),
-                Next::WaitDown(mut phase) => {
-                    let _ = phase.wait_for(|phase| matches!(phase, Phase::Down(_))).await;
-                }
-            }
-        }
+        // An upgrade can take the address away between the two reads.
+        let socket = claimed.http.ok_or(OpenError::NoService)?;
+        Ok(HttpLease { socket, _pending: claimed.pending })
     }
 
     /// Starts `id`'s process if it is not running, even while failed starts
@@ -647,20 +730,18 @@ impl Supervisor {
     /// stops again after its idle time, like any other.
     pub async fn start(&self, id: &str) -> Result<ServiceStatus, StartError> {
         let service = self.inner.registry.get(id).ok_or_else(|| StartError::NotInstalled(id.to_owned()))?;
-        let (serial, mut phase, _) = self.claim(&service, true).await.map_err(StartError::Failed)?;
-        let pending = Pending { inner: &self.inner, app: id.to_owned(), serial };
-        let ready = phase.wait_for(|phase| !matches!(phase, Phase::Starting)).await.map(|phase| phase.clone());
-        drop(pending);
-        match ready {
-            Ok(Phase::Running) => Ok(self.status(id).expect("installed")),
-            Ok(Phase::Stopping(why) | Phase::Down(why)) => Err(StartError::Failed(why)),
-            _ => Err(StartError::Failed("the service ended".into())),
-        }
+        let claimed = claim(&self.inner, &service, true).await.map_err(StartError::Failed)?;
+        drop(claimed);
+        Ok(self.status(id).expect("installed"))
     }
 
     /// Stops `id`'s process (§4: `service.stop`, then `SIGTERM`, then
-    /// `SIGKILL`) and waits until it has ended. Clears a failed state.
+    /// `SIGKILL`) and waits until it has ended. Clears a failed state. A
+    /// resident service stays down until its owner or a request starts it.
     pub async fn stop(&self, id: &str) {
+        if self.inner.registry.get(id).is_some() {
+            self.inner.update(id, |entry| entry.stopped_by_owner = true);
+        }
         if let Some(mut phase) = self.inner.request_stop(id, StopReason::Owner) {
             let _ = phase.wait_for(|phase| matches!(phase, Phase::Down(_))).await;
         }
@@ -684,6 +765,7 @@ impl Supervisor {
     pub async fn shutdown(&self) {
         self.inner.closing.store(true, Ordering::SeqCst);
         self.accept.abort();
+        self.residents.abort();
         let ids: Vec<String> = self.inner.lock().services.keys().cloned().collect();
         let phases: Vec<_> = ids.iter().filter_map(|id| self.inner.request_stop(id, StopReason::Shutdown)).collect();
         for mut phase in phases {
@@ -699,6 +781,7 @@ impl Drop for Supervisor {
     /// its supervisor.
     fn drop(&mut self) {
         self.accept.abort();
+        self.residents.abort();
         self.inner.closing.store(true, Ordering::SeqCst);
         let table = self.inner.lock();
         for entry in table.services.values() {

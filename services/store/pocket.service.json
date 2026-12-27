@@ -1,0 +1,7 @@
+{
+  "service": 1,
+  "id": "dev.pocket-nexus.hub.store",
+  "version": "0.0.0",
+  "entry": "service.ts",
+  "http": "store"
+}

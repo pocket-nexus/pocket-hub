@@ -5,9 +5,10 @@
 //! - [`Registry`] installs service packages under `<home>/services` and keeps
 //!   each service's data folder under `<home>/service-data`.
 //! - [`Supervisor`] owns the service socket and the processes: it starts a
-//!   service when a device opens its applet's channel, hands the channel
-//!   connection the service attaches to the relay, and stops the process when it
-//!   has been idle.
+//!   service when a device opens its applet's channel or an applet asks for
+//!   its address (`https://companion.pocket/<name>/…`), hands the channel
+//!   connection the service attaches to the relay, stops the process when it
+//!   has been idle, and keeps a resident service running.
 //!
 //! Section numbers `§n` are those of docs/SERVICE-PROTOCOL.md unless they name
 //! the link specification (`docs/POCKET-LINK.md` in PocketJS).
@@ -36,7 +37,7 @@ pub use manifest::{Manifest, ManifestError, MANIFEST_FILE};
 pub use registry::{DependencyInstall, InstallError, InstallReport, InstalledService, Registry, SDK_LINK, link_sdk};
 pub use runtime::{BunRuntime, Progress, RuntimeError, BUN_VERSION};
 pub use supervisor::{
-    ChannelOffer, ServiceEvent, ServiceState, ServiceStatus, ExitInfo, OpenError, StartError, Supervisor, SupervisorError,
+    ChannelOffer, ServiceEvent, ServiceState, ServiceStatus, ExitInfo, HttpLease, OpenError, StartError, Supervisor, SupervisorError,
 };
 
 /// The version of the control connection's protocol (§4, `service.hello`).

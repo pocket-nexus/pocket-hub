@@ -469,6 +469,12 @@ pub struct Service {
     pub pid: Option<u32>,
     pub since: Option<i64>,
     pub channels: u32,
+    /// The name in `https://companion.pocket/<name>/…` it answers.
+    #[serde(default)]
+    pub http: Option<String>,
+    /// Runs as long as Hub does.
+    #[serde(default)]
+    pub resident: bool,
     pub last_exit: Option<LastExit>,
     pub error: Option<String>,
 }

@@ -1,7 +1,13 @@
 //! Where the services live and how long Hub waits for them.
 
-use std::path::PathBuf;
+use std::os::unix::fs::FileTypeExt;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+/// An HTTP socket's name: this much of its process's token, then the suffix;
+/// `service.sock` has as many bytes.
+const HTTP_NAME: usize = 7;
+const HTTP_SUFFIX: &str = ".http";
 
 /// The supervisor's configuration.
 #[derive(Debug, Clone)]
@@ -26,6 +32,26 @@ pub struct Config {
 impl Config {
     pub fn new(home: impl Into<PathBuf>, socket: impl Into<PathBuf>) -> Self {
         Self { home: home.into(), socket: socket.into(), bun_path: None, sdk: None, timings: Timings::default() }
+    }
+
+    /// Where a process started with `token` answers HTTP (§6): beside the
+    /// service socket, in a name no longer than its own.
+    pub(crate) fn http_socket(&self, token: &str) -> PathBuf {
+        self.socket.with_file_name(format!("{}{HTTP_SUFFIX}", &token[..HTTP_NAME]))
+    }
+
+    /// Removes the HTTP sockets of processes a Hub that ended without its
+    /// shutdown left. Called while this Hub holds the service socket and has
+    /// started none.
+    pub(crate) fn remove_http_sockets(&self) {
+        let folder = self.socket.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            let name = entry.file_name();
+            let ours = name.to_str().and_then(|name| name.strip_suffix(HTTP_SUFFIX)).is_some_and(|name| name.len() == HTTP_NAME && name.bytes().all(|b| b.is_ascii_hexdigit()));
+            if ours && entry.file_type().is_ok_and(|kind| kind.is_socket()) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
     }
 }
 

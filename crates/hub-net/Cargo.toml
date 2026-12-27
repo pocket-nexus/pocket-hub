@@ -28,4 +28,5 @@ pocket-hub-store.workspace = true
 flate2.workspace = true
 rcgen.workspace = true
 serde.workspace = true
+tempfile.workspace = true
 tokio-rustls.workspace = true

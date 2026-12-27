@@ -179,7 +179,7 @@ export default function linkChannelModule({ log }: { log(line: string): void }):
     attach(channel, info) {
       log(`channel open: generation ${info.generation}`);
       channel.onClose((reason) => log(`closed (${reason}): report ${JSON.stringify(seen.report)}, note ${JSON.stringify(seen.note)}, http ${seen.http}`));
-      service.attach(channel, info);
+      service.attach?.(channel, info);
     },
   };
 }

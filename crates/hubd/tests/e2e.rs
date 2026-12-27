@@ -373,7 +373,11 @@ async fn the_vertical_slice_through_the_binary() {
     assert_eq!(blob["sum"], blob["value"]["hash"], "the device read the bytes the service wrote");
 
     let services: ServiceList = client.call_as(methods::SERVICES_LIST, &json!({})).await.unwrap();
-    assert_eq!((services.services[0].state, services.services[0].channels), (ServiceState::Running, 1));
+    let listed = |id: &str| services.services.iter().find(|service| service.id == id).unwrap_or_else(|| panic!("{services:?}"));
+    assert_eq!((listed(APP).state, listed(APP).channels, listed(APP).http.as_deref()), (ServiceState::Running, 1, None));
+    // The one Hub brings, which nobody has asked yet.
+    let store = listed("dev.pocket-nexus.hub.store");
+    assert_eq!((store.state, store.version.as_str(), store.http.as_deref(), store.resident), (ServiceState::Stopped, pocket_hubd::VERSION, Some("store"), false));
     event(&client, |e| topic(e, "service.log") && e["id"] == APP).await;
 
     // The applet exits: the channel closes, the service goes idle and stops.
