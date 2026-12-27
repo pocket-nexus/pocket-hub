@@ -223,7 +223,7 @@ const DEVICE_COMMANDS: [&str; 9] = ["status", "apps", "push", "launch", "remove"
 
 #[derive(Subcommand, Debug)]
 enum AppletCommand {
-    /// Compile an applet from its source for the paired devices, which then offer it on their Hub page. The first install downloads the compiler.
+    /// Compile an applet from its source for the paired devices, which then offer it on their Hub page. Compiling runs code of its repository as you. The first install downloads the compiler.
     #[command(after_help = "Examples:\n  pocket-hub applet install ./weather                         # a folder; its repository comes with it\n  pocket-hub applet install github:pocket-nexus/pocket-lody   # a repository; #ref picks a tag, branch or commit\n  pocket-hub applet install github:pocket-nexus/applets/hn    # a folder of a repository\n\nMachine code for an M5Stack Tab5 needs tsn and Espressif's RISC-V compiler on this computer; the command names what is missing.")]
     Install {
         source: String,
