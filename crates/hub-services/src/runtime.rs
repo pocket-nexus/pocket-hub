@@ -91,6 +91,11 @@ impl BunRuntime {
         Self::with_source(home, bun_path, DOWNLOAD_BASE, BUN_VERSION)
     }
 
+    /// Bun `version`, for a program that runs on that one alone.
+    pub fn of_version(home: impl Into<PathBuf>, version: &str) -> Self {
+        Self::with_source(home, None, DOWNLOAD_BASE, version)
+    }
+
     /// As `new`, from another release server laid out as GitHub's
     /// (`<base>/bun-v<version>/<asset>`) and for another version: a mirror,
     /// and the tests.

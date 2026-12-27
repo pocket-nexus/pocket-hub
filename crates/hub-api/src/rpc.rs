@@ -25,6 +25,8 @@ pub enum ErrorKind {
     Invalid,
     Service,
     Store,
+    /// An applet could not be compiled from its source.
+    Applet,
     /// The release of a device's program could not be used.
     Release,
     /// A pairing by a code did not complete.
@@ -44,6 +46,7 @@ impl ErrorKind {
             Self::Invalid => "invalid",
             Self::Service => "service",
             Self::Store => "store",
+            Self::Applet => "applet",
             Self::Release => "release",
             Self::Pairing => "pairing",
             Self::Internal => "internal",

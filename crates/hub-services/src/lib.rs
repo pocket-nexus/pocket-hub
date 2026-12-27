@@ -28,6 +28,8 @@ mod registry;
 mod runtime;
 mod source;
 mod supervisor;
+mod tool;
+mod tree;
 mod util;
 mod wire;
 
@@ -38,6 +40,9 @@ pub use manifest::{Manifest, ManifestError, MANIFEST_FILE};
 pub use registry::{DependencyInstall, InstallError, InstallReport, InstalledService, Registry, SDK_LINK, link_sdk};
 pub use runtime::{BunRuntime, Progress, RuntimeError, BUN_VERSION};
 pub use source::{Fetched, Hosts, Source, SourceError};
+pub use tool::{ToolError, ToolOutput, run_bun};
+pub use tree::{Submodule, Tree, fetch_repository, submodule_commit};
+pub use util::{epoch_ms, private_dir, random_hex, write_atomic};
 pub use supervisor::{
     ChannelOffer, ServiceEvent, ServiceState, ServiceStatus, ExitInfo, HttpLease, OpenError, StartError, Supervisor, SupervisorError,
 };

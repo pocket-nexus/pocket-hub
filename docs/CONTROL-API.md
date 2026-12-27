@@ -115,6 +115,7 @@ says which:
 | `release` | the release of a device's program could not be used | `reason`: `unreachable` (the release source did not answer, or not with a release), `not_found` (no such tag), `rejected` (the file fails its checksum or is not a program of that device) |
 | `store` | the applet store could not be used | `reason`: `unreachable` (no answer, or not the store's answer), `rejected` (a downloaded file does not match its hash, its publisher's signature does not verify, or the package is not what its catalog entry says) |
 | `pairing` | a pairing by a code did not complete (§3 Pairing) | `reason`: `wrong_code` (the device did not take the code: it is not the one it shows), `bad_proof` (the device did not prove that it holds the key Hub sent), `gone` (the device left, or its request ended, before it answered). Nothing was stored in any of them |
+| `applet` | an applet could not be compiled from its source, for any device it was asked for | the `message` holds the compiler's reason per target |
 | `internal` | anything else | |
 
 `error.message` is one sentence for the owner, **in English**; so are a
@@ -174,6 +175,15 @@ is the same object in a Device's `busy` and in the error `busy`.
 | `channels` | integer | channels open on it |
 | `lastExit` | object or null | `{code, signal, at}`: `code` an integer or null, `signal` a name such as `SIGTERM` or null |
 | `error` | string or null | why it is `failed` |
+
+**Applet** — one applet Hub compiled from its source (§3 Applets from source):
+
+| Field | Type | Content |
+| --- | --- | --- |
+| `id`, `title`, `version`, `summary` | string | as its `pocket.app.json` says them |
+| `source` | string | where it was installed from, as `applets.install` takes it |
+| `installedAt` | integer | |
+| `builds` | array | one entry per device target it was compiled for, by target: `{target, at, package, bytes, hash, note, error}`. `package` is the absolute path of the `.pocket`, `bytes` its size and `hash` its footer hash (16 hex digits, the one a device reports in `apps`); the three are null when the compiler refused that target, and `error` then says why. `note` is what the compiler left out, or null: machine code when this computer lacks a tool for it |
 
 **StoreApp** — one applet the store offers, at its newest listed version:
 
@@ -344,6 +354,38 @@ waits: with none `"*"` is `not_found`, with several it is `invalid`.
 **The package's code runs as the owner.** A client says so where it offers an
 install.
 
+### Applets from source
+
+An applet can be installed from its source: Hub fetches it, compiles it on this
+computer for the owner's devices, and offers the package on each device's Hub
+page over the link (`catalog` and `install`, link specification §6.4). There an
+applet compiled here takes the place of the store's applet with the same id.
+
+| Method | Params | Result |
+| --- | --- | --- |
+| `applets.list` | | `{applets: [Applet]}`, by id |
+| `applets.install` | `{source, targets?}` | `Applet`. `source` is one of those of `services.install`; its folder holds the applet's `pocket.app.json`. Without `targets`, those of the paired devices; with none paired the call is `invalid`. It succeeds when one target got a package, and is the error `applet` when none did: what was installed before then stays. Progress: `{stage, message}`; `stage` is `toolchain` while Hub downloads and sets up the compiler, `fetching` while it downloads the source, then `compiling`, once per target |
+| `applets.update` | `{applet}` | as `applets.install`, from the applet's `source` fetched again, for the paired devices' targets and the ones it has a build for |
+| `applets.remove` | `{applet}` | `{}`. Its source and packages are deleted from this computer; a device keeps the copy it has |
+
+**The compiler is Pocket Shell's, at the commit this Hub names** (`crates/hub-applets/src/toolchain.rs`):
+a package runs on a device that provides the host contract it was compiled
+against, and the contracts are in that repository. Hub downloads it, and the
+Bun it names, with the first install, into its home. Hub keeps the source of an
+installed applet, and compiles it again without a call when a device of another
+target is paired or a newer Hub brings another compiler.
+
+**A source may be a folder of a repository.** Hub then has the whole
+repository: an applet may import from the rest of it. Submodules come at the
+commits the repository names, except Pocket Shell and PocketJS, which are the
+compiler's. When the applet or its repository has a `package.json` with
+`dependencies` and a `bun.lock`, Hub installs those, without their install
+scripts.
+
+**Compiling runs code of the applet's repository as the owner**: its theme and
+its assets are modules the compiler evaluates. A client says so where it offers
+an install.
+
 ### Store
 
 The applet store (applets.pocket.nexus). Hub is its client: it keeps the
@@ -383,6 +425,7 @@ of what `store.install` fetches until the store publishes services.
 | `service.removed` | `id` | |
 | `service.log` | `id`, `at`, `stream`, `text` | a line of a service's output |
 | `hub.changed` | `hub: {id, name, version}` | the name changed |
+| `applets.changed` | | an applet compiled from source was installed, compiled again or removed; a client calls `applets.list` again |
 | `store.changed` | `fetchedAt` | the catalog Hub holds, or what it has cached of it (packages, icons), changed; a client calls `store.apps` again |
 
 `device.changed` carries the whole Device, so a client that subscribes and then

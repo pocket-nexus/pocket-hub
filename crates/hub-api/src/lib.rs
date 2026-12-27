@@ -55,6 +55,10 @@ pub mod methods {
     pub const SERVICES_RESTART: &str = "services.restart";
     pub const SERVICES_LOGS: &str = "services.logs";
     pub const SERVICES_RUNTIME: &str = "services.runtime";
+    pub const APPLETS_LIST: &str = "applets.list";
+    pub const APPLETS_INSTALL: &str = "applets.install";
+    pub const APPLETS_UPDATE: &str = "applets.update";
+    pub const APPLETS_REMOVE: &str = "applets.remove";
     pub const STORE_APPS: &str = "store.apps";
     pub const STORE_DETAILS: &str = "store.details";
     pub const STORE_SAMPLE: &str = "store.sample";
@@ -79,6 +83,7 @@ pub mod topics {
     pub const SERVICE_LOG: &str = "service.log";
     pub const HUB_CHANGED: &str = "hub.changed";
     pub const STORE_CHANGED: &str = "store.changed";
-    pub const ALL: [&str; 11] =
-        [DEVICE_CHANGED, DEVICE_REMOVED, DEVICE_UNLINKED, DEVICE_LOG, DEVICE_SCREENSHOT, PAIRING_CHANGED, SERVICE_CHANGED, SERVICE_REMOVED, SERVICE_LOG, HUB_CHANGED, STORE_CHANGED];
+    pub const APPLETS_CHANGED: &str = "applets.changed";
+    pub const ALL: [&str; 12] =
+        [DEVICE_CHANGED, DEVICE_REMOVED, DEVICE_UNLINKED, DEVICE_LOG, DEVICE_SCREENSHOT, PAIRING_CHANGED, SERVICE_CHANGED, SERVICE_REMOVED, SERVICE_LOG, HUB_CHANGED, STORE_CHANGED, APPLETS_CHANGED];
 }

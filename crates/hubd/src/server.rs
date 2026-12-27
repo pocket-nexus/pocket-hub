@@ -272,6 +272,7 @@ fn resync(core: &Core, topics: &Topics, buffer: &mut Vec<u8>) {
     if let Some(catalog) = core.applets.held() {
         add(pocket_hub_api::Event::StoreChanged { fetched_at: catalog.fetched_at });
     }
+    add(pocket_hub_api::Event::AppletsChanged {});
 }
 
 /// `hub.subscribe`: the topic list, replacing any earlier one.

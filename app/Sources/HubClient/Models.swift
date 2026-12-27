@@ -931,9 +931,35 @@ public struct InstallReport: Codable, Sendable, Hashable {
     }
 }
 
+// MARK: - Applets from source
+
+/// One applet Hub compiled from its source (CONTROL-API.md §2 Applet).
+public struct SourceApplet: Codable, Sendable, Hashable, Identifiable {
+    public var id: String
+    public var title: String
+    public var version: String
+    public var summary: String
+    public var source: String
+    public var installedAt: EpochMilliseconds
+    public var builds: [Build]
+
+    /// The applet for one device target: a package, or in `error` why there is none.
+    public struct Build: Codable, Sendable, Hashable {
+        public var target: String
+        public var at: EpochMilliseconds
+        public var package: String?
+        public var bytes: Int?
+        public var hash: String?
+        /// What the compiler left out.
+        public var note: String?
+        public var error: String?
+    }
+}
+
 // MARK: - Services results
 
-/// Progress of `services.install`: `{stage, message}`; `stage` is `runtime`
+/// Progress of `applets.install` and `applets.update` (`stage` is `toolchain`,
+/// `fetching` or `compiling`) and of `services.install`: `{stage, message}`; `stage` is `runtime`
 /// while Hub downloads Bun for it, `fetching` while it downloads the package,
 /// then `installing`.
 public struct ServiceInstallProgress: Codable, Sendable, Hashable {

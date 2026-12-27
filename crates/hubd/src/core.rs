@@ -18,7 +18,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use pocket_hub_api::types::{self as api, Event};
 use pocket_hub_api::{methods, paths};
-use pocket_hub_applet_store::{AppletStore, LinkCatalog, LinkConfig, StoreConfig, StoreEvent};
+use pocket_hub_applet_store::{AppletStore, BuiltApplets, LinkCatalog, LinkConfig, StoreConfig, StoreEvent};
+use pocket_hub_applets::{Applets, Toolchain, ToolchainConfig};
 use pocket_hub_core::{Endpoint, EndpointConfig, HubEvent, TcpCarrier, Timing};
 use pocket_hub_services::{ServiceEvent, ServiceStatus, LogLine, Supervisor};
 use pocket_hub_setup::{DeviceFamily, ReleaseFetcher, ShellSource};
@@ -52,6 +53,8 @@ pub struct Core {
     /// install served from it (link specification §6.4).
     pub applets: Arc<AppletStore>,
     pub link_catalog: LinkCatalog,
+    /// The applets compiled from source (§3 Applets).
+    pub built: Arc<Applets>,
     pub started_at: i64,
     /// The TCP link port in use.
     pub link_port: u16,
@@ -70,6 +73,14 @@ pub struct Core {
     tasks: Mutex<Vec<JoinHandle<()>>>,
     /// Holds the home's lock file, flocked, for the process's life.
     _home_lock: File,
+}
+
+/// The device targets of the paired devices. One that has never linked has none.
+pub fn paired_targets(store: &Store) -> Vec<String> {
+    let mut targets: Vec<String> = store.devices().into_iter().map(|record| record.target).filter(|target| !target.is_empty()).collect();
+    targets.sort();
+    targets.dedup();
+    targets
 }
 
 pub fn epoch_ms() -> i64 {
@@ -147,14 +158,15 @@ impl Core {
         let mut store_config = StoreConfig::new(&options.store_url, home.join("cache").join("store"));
         store_config.official_key = options.store_key.clone();
         let records = store.clone();
-        store_config.wanted_targets = Arc::new(move || {
-            let mut targets: Vec<String> = records.devices().into_iter().map(|record| record.target).filter(|target| !target.is_empty()).collect();
-            targets.sort();
-            targets.dedup();
-            targets
-        });
+        store_config.wanted_targets = Arc::new(move || paired_targets(&records));
         let applets = AppletStore::open(store_config).map_err(|error| StartError::Other(format!("Pocket Hub cannot start its applet store client: {error}.")))?;
-        let link_catalog = LinkCatalog::new(applets.clone(), LinkConfig::default());
+        let toolchain = Toolchain::new(&home, ToolchainConfig { bun: options.toolchain.as_ref().and(options.bun.clone()), checkout: options.toolchain.clone(), hosts: options.package_hosts.clone() });
+        let built = Applets::open(&home, toolchain, options.package_hosts.clone());
+        // A newer Hub brings a newer compiler: its packages replace the old.
+        for target in paired_targets(&store) {
+            built.compile_for(&target);
+        }
+        let link_catalog = LinkCatalog::new(applets.clone(), Some(built.clone()), LinkConfig::default());
         let endpoint = Endpoint::builder(store.clone())
             .config(endpoint_config)
             .listener(Box::new(carrier))
@@ -189,6 +201,7 @@ impl Core {
             supervisor,
             applets,
             link_catalog,
+            built,
             started_at: epoch_ms(),
             link_port,
             bun_override_version,
@@ -206,7 +219,8 @@ impl Core {
         let accept = tokio::spawn(server::accept_loop(core.clone(), listener));
         let offer = core.link_catalog.start();
         let store_pump = tokio::spawn(store_pump(core.clone(), store_events));
-        core.tasks.lock().unwrap().extend([pump, accept, offer, store_pump]);
+        let built_pump = tokio::spawn(built_pump(core.clone()));
+        core.tasks.lock().unwrap().extend([pump, accept, offer, store_pump, built_pump]);
         if core.options.usb {
             let usb_task = tokio::spawn(usb::watch(core.store.clone(), link_port, core.options.usb_ports.clone(), core.shutdown_tx.subscribe()));
             core.tasks.lock().unwrap().push(usb_task);
@@ -560,6 +574,15 @@ async fn store_pump(core: Arc<Core>, mut events: broadcast::Receiver<StoreEvent>
             }
             Err(RecvError::Closed) => return,
         }
+    }
+}
+
+/// `applets.changed` for every change of the applets compiled from source.
+async fn built_pump(core: Arc<Core>) {
+    use broadcast::error::RecvError;
+    let mut events = core.built.subscribe();
+    while !matches!(events.recv().await, Err(RecvError::Closed)) {
+        core.publish(&Event::AppletsChanged {});
     }
 }
 

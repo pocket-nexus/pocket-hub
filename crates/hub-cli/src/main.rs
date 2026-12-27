@@ -84,6 +84,13 @@ enum Command {
         #[command(subcommand)]
         command: ServiceCommand,
     },
+    /// The applets compiled from source on this computer.
+    Applets,
+    /// One applet compiled from source: install it, update it, remove it.
+    Applet {
+        #[command(subcommand)]
+        command: AppletCommand,
+    },
     /// The applet store: what it offers (for a device, with what it holds), and installing from it.
     #[command(after_help = "Examples:\n  pocket-hub store --device 0123456789abcdef\n  pocket-hub store install dev.pocket-nexus.hn")]
     Store(StoreArgs),
@@ -215,6 +222,25 @@ enum DeviceCommand {
 const DEVICE_COMMANDS: [&str; 9] = ["status", "apps", "push", "launch", "remove", "shot", "logs", "update", "forget"];
 
 #[derive(Subcommand, Debug)]
+enum AppletCommand {
+    /// Compile an applet from its source for the paired devices, which then offer it on their Hub page. The first install downloads the compiler.
+    #[command(after_help = "Examples:\n  pocket-hub applet install ./weather                         # a folder; its repository comes with it\n  pocket-hub applet install github:pocket-nexus/pocket-lody   # a repository; #ref picks a tag, branch or commit\n  pocket-hub applet install github:pocket-nexus/applets/hn    # a folder of a repository\n\nMachine code for an M5Stack Tab5 needs tsn and Espressif's RISC-V compiler on this computer; the command names what is missing.")]
+    Install {
+        source: String,
+        /// Compile for this device target instead of those of the paired devices (repeatable).
+        #[arg(long = "target", value_name = "TARGET")]
+        targets: Vec<String>,
+    },
+    /// Fetch the applet's source again and compile it.
+    Update {
+        /// The applet's id (dev.pocket-nexus.lody).
+        applet: String,
+    },
+    /// Remove the applet from this computer. Devices keep the copy they have.
+    Remove { applet: String },
+}
+
+#[derive(Subcommand, Debug)]
 enum ServiceCommand {
     /// Install a service package from this computer, npm, GitHub or an https address. Its code then runs as you, with your files and your network.
     #[command(after_help = "Examples:\n  pocket-hub service install ./weather                              # a folder, or a .tar.gz\n  pocket-hub service install npm:@someone/weather                   # npm's latest; @1.2.3 picks a version\n  pocket-hub service install github:someone/pocket-weather/service  # a folder of a repository; #ref picks a tag, branch or commit\n  pocket-hub service install https://example.com/weather.tar.gz")]
@@ -338,6 +364,11 @@ async fn run(cli: Cli, out: &Out) -> Outcome {
             out.result(&value, || Ok(output::services(&decode::<ServiceList>(&value)?.services)))
         }
         Command::Service { command } => service_command(&client, out, command).await,
+        Command::Applets => {
+            let value = client.call(methods::APPLETS_LIST, &json!({})).await?;
+            out.result(&value, || Ok(output::applets(&decode::<AppletList>(&value)?.applets)))
+        }
+        Command::Applet { command } => applet_command(&client, out, command).await,
         Command::Runtime { install } => {
             let call = client.start(methods::SERVICES_RUNTIME, &RuntimeParams { install: Some(install) }).await?;
             let bar = out.bar("Downloading Bun");
@@ -587,6 +618,43 @@ fn split_host(text: &str) -> Result<(String, Option<u16>), Failure> {
     }
 }
 
+/// A source as the core takes it: anything without one of the schemes is a
+/// path of this shell.
+fn package_source(source: String) -> Result<String, Failure> {
+    if ["npm:", "github:", "https://"].iter().any(|scheme| source.starts_with(scheme)) { Ok(source) } else { absolute(Path::new(&source)) }
+}
+
+async fn applet_command(client: &Client, out: &Out, command: AppletCommand) -> Outcome {
+    let call = match command {
+        AppletCommand::Install { source, targets } => {
+            let targets = (!targets.is_empty()).then_some(targets);
+            client.start(methods::APPLETS_INSTALL, &AppletInstallParams { source: package_source(source)?, targets }).await?
+        }
+        AppletCommand::Update { applet } => client.start(methods::APPLETS_UPDATE, &AppletIdParams { applet }).await?,
+        AppletCommand::Remove { applet } => {
+            let value = client.call(methods::APPLETS_REMOVE, &AppletIdParams { applet: applet.clone() }).await?;
+            return out.result(&value, || Ok(format!("Removed {applet} from this computer; devices keep the copy they have.")));
+        }
+    };
+    let bar = out.bar("Applet:");
+    let mut shown = String::new();
+    let value = call
+        .finish_with(|progress| {
+            if let Ok(progress) = serde_json::from_value::<AppletInstallProgress>(progress) {
+                if bar.on() {
+                    bar.set(0, None, &progress.message);
+                } else if shown != progress.message {
+                    out.note(&progress.message);
+                    shown = progress.message;
+                }
+            }
+        })
+        .await;
+    bar.done();
+    let value = value?;
+    out.result(&value, || Ok(output::installed_applet(&decode::<Applet>(&value)?)))
+}
+
 async fn service_command(client: &Client, out: &Out, command: ServiceCommand) -> Outcome {
     let simple = |method: &'static str, id: String| async move {
         let value = client.call(method, &ServiceIdParams { id }).await?;
@@ -594,9 +662,7 @@ async fn service_command(client: &Client, out: &Out, command: ServiceCommand) ->
     };
     match command {
         ServiceCommand::Install { source } => {
-            // Anything without one of the schemes is a path of this shell.
-            let source = if ["npm:", "github:", "https://"].iter().any(|scheme| source.starts_with(scheme)) { source } else { absolute(Path::new(&source))? };
-            let call = client.start(methods::SERVICES_INSTALL, &ServiceInstallParams { source }).await?;
+            let call = client.start(methods::SERVICES_INSTALL, &ServiceInstallParams { source: package_source(source)? }).await?;
             let bar = out.bar("Service:");
             let mut stage = String::new();
             let value = call

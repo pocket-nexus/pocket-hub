@@ -6,13 +6,14 @@
 #[path = "../../hub-core/tests/common/mod.rs"]
 mod common;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use common::{Device, Hub, fast_config, temp_dir};
 use pocket_hub_applet_store::test_support::*;
-use pocket_hub_applet_store::{AppletStore, Entry, LinkCatalog, LinkConfig, StoreConfig};
+use pocket_hub_applet_store::pager::Row;
+use pocket_hub_applet_store::{AppletStore, BuiltApplets, BuiltFile, Entry, LinkCatalog, LinkConfig, StoreConfig};
 use pocket_hub_core::{Endpoint, TcpCarrier};
 use pocket_hub_store::Store;
 use serde_json::{Value, json};
@@ -27,6 +28,10 @@ struct Setup {
 }
 
 async fn setup(fetch_wait: Duration) -> Setup {
+    setup_with(fetch_wait, None).await
+}
+
+async fn setup_with(fetch_wait: Duration, built: Option<Arc<dyn BuiltApplets>>) -> Setup {
     let fake = FakeStore::start().await;
     let dir = temp_dir("applets");
     let store = Arc::new(Store::open(dir.join("store")).unwrap());
@@ -38,7 +43,7 @@ async fn setup(fetch_wait: Duration) -> Setup {
     let applets = AppletStore::open(config).unwrap();
     let skew = Arc::new(AtomicU64::new(0));
     let (base, offset) = (Instant::now(), skew.clone());
-    let link = LinkCatalog::new(applets.clone(), LinkConfig { fetch_wait, now: Arc::new(move || base + Duration::from_millis(offset.load(Ordering::SeqCst))) });
+    let link = LinkCatalog::new(applets.clone(), built, LinkConfig { fetch_wait, now: Arc::new(move || base + Duration::from_millis(offset.load(Ordering::SeqCst))) });
     let carrier = TcpCarrier::bind(Some(0)).await.unwrap();
     let endpoint = Endpoint::builder(store.clone()).config(fast_config()).listener(Box::new(carrier)).device_requests(Arc::new(link.clone())).start();
     let notifier = endpoint.notifier();
@@ -281,4 +286,73 @@ async fn a_target_with_no_applets_hears_nothing() {
     assert_eq!(none["code"], "not_found");
     three.kill().await;
     other.kill().await;
+}
+
+/// Applets this computer compiled, held by the test.
+struct Built {
+    folder: std::path::PathBuf,
+    rows: Mutex<Vec<Row>>,
+    wanted: Mutex<Vec<String>>,
+    changed: tokio::sync::broadcast::Sender<()>,
+}
+
+impl Built {
+    fn new() -> Arc<Self> {
+        Arc::new(Self { folder: temp_dir("built"), rows: Mutex::default(), wanted: Mutex::default(), changed: tokio::sync::broadcast::channel(4).0 })
+    }
+
+    /// Offers `package` in place of what was there.
+    fn offer(&self, id: &str, version: &str, package: &[u8]) {
+        std::fs::write(self.folder.join(id), package).unwrap();
+        let row = Row { id: id.into(), title: "Mine".into(), version: version.into(), summary: "From source.".into(), output: "mine".into(), hash: pocket_hub_core::ops::package_hash(package).unwrap(), bytes: package.len() as u64 };
+        *self.rows.lock().unwrap() = vec![row];
+        let _ = self.changed.send(());
+    }
+}
+
+impl BuiltApplets for Built {
+    fn rows(&self, target: &str) -> Vec<Row> {
+        if target == "3ds-dev" { self.rows.lock().unwrap().clone() } else { Vec::new() }
+    }
+
+    fn file(&self, app: &str, target: &str) -> Option<BuiltFile> {
+        self.rows(target).into_iter().find(|row| row.id == app).map(|row| BuiltFile { path: self.folder.join(app), hash: row.hash, bytes: row.bytes })
+    }
+
+    fn wanted(self: Arc<Self>, target: &str) {
+        self.wanted.lock().unwrap().push(target.into());
+    }
+
+    fn subscribe(&self) -> tokio::sync::broadcast::Receiver<()> {
+        self.changed.subscribe()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_applet_compiled_here_takes_the_place_of_the_stores() {
+    let built = Built::new();
+    let mut s = setup_with(Duration::from_secs(20), Some(built.clone())).await;
+    let store = s.publish(1, 2000);
+    s.publish(2, 2000);
+    s.ready().await;
+    let mut device = s.device(json!({})).await;
+    let before = catalog(&mut device, "before").await;
+    assert_eq!((before["rows"][0]["version"].as_str(), built.wanted.lock().unwrap().first().map(String::as_str)), (Some("1.0.0"), Some("3ds-dev")));
+
+    // The device hears of it, and gets this computer's package.
+    let mine = build_package(&store.id, "1.0.0", "Mine", &[("3ds-dev", "mine")], 3000);
+    built.offer(&store.id, "1.0.0", &mine);
+    device.expect("catalog.changed").await;
+    let after = catalog(&mut device, "after").await;
+    assert_eq!(ids(&after["rows"]), ids(&before["rows"]));
+    let hash = pocket_hub_core::ops::package_hash(&mine).unwrap();
+    assert_eq!((after["rows"][0]["title"].as_str(), after["rows"][0]["hash"].as_str()), (Some("Mine"), Some(hash.as_str())));
+    let done = install(&mut device, "mine", &store.id).await;
+    assert_eq!((done["ok"].as_bool(), done["computed"].as_str(), done["bytes"].as_u64()), (Some(true), Some(hash.as_str()), Some(mine.len() as u64)));
+
+    // A file that is no longer the one offered is not sent.
+    std::fs::write(built.folder.join(&store.id), &mine[..mine.len() - 1]).unwrap();
+    let refused = install(&mut device, "cut", &store.id).await;
+    assert_eq!((refused["ok"].as_bool(), refused["code"].as_str()), (Some(false), Some("internal")));
+    device.kill().await;
 }

@@ -531,6 +531,58 @@ pub struct ServiceInstallProgress {
     pub message: String,
 }
 
+/// An applet Hub compiled from source (§2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Applet {
+    pub id: String,
+    pub title: String,
+    pub version: String,
+    pub summary: String,
+    pub source: String,
+    pub installed_at: i64,
+    pub builds: Vec<AppletBuild>,
+}
+
+/// The applet for one device target: a package, or why there is none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppletBuild {
+    pub target: String,
+    pub at: i64,
+    pub package: Option<String>,
+    pub bytes: Option<u64>,
+    pub hash: Option<String>,
+    pub note: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppletList {
+    pub applets: Vec<Applet>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppletInstallParams {
+    /// As `ServiceInstallParams::source`.
+    pub source: String,
+    /// The targets to compile for; those of the paired devices without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub targets: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppletIdParams {
+    pub applet: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppletInstallProgress {
+    /// `toolchain`, `fetching` or `compiling`.
+    pub stage: String,
+    pub message: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeParams {
     #[serde(default)]
@@ -752,6 +804,10 @@ pub enum Event {
         #[serde(rename = "fetchedAt")]
         fetched_at: i64,
     },
+    /// An applet compiled from source came, changed or went; a client calls
+    /// `applets.list` again.
+    #[serde(rename = "applets.changed")]
+    AppletsChanged {},
 }
 
 impl Event {
@@ -769,6 +825,7 @@ impl Event {
             Self::ServiceLog { .. } => SERVICE_LOG,
             Self::HubChanged { .. } => HUB_CHANGED,
             Self::StoreChanged { .. } => STORE_CHANGED,
+            Self::AppletsChanged {} => APPLETS_CHANGED,
         }
     }
 }

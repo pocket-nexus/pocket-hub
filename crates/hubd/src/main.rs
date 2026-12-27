@@ -106,6 +106,10 @@ struct Args {
     #[arg(long = "net-resolve", value_name = "HOST=ADDRESS:PORT", hide = true)]
     net_resolve: Vec<pocket_hub_net::ResolveOverride>,
 
+    /// Compile applets with this Pocket Shell checkout, set up with `bun run setup`, instead of the one Hub downloads.
+    #[arg(long, value_name = "DIR", env = "POCKET_HUB_TOOLCHAIN")]
+    toolchain: Option<PathBuf>,
+
     /// The applet store's base URL.
     #[arg(long, value_name = "URL", env = "POCKET_HUB_STORE_URL", default_value = pocket_hub_applet_store::DEFAULT_URL)]
     store_url: String,
@@ -175,6 +179,7 @@ fn main() -> ExitCode {
     options.discover_targets = args.discover_targets;
     options.discover_port = args.discover_port;
     options.net_overrides = args.net_resolve;
+    options.toolchain = args.toolchain;
     options.store_url = args.store_url;
     options.store_key = args.store_key;
 

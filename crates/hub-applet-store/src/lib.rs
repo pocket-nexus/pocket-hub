@@ -29,5 +29,5 @@ pub mod test_support;
 pub use client::{AppletStore, Catalog, DEFAULT_URL, StoreConfig, StoreError, StoreEvent};
 pub use details::Details;
 pub use entry::{Entry, OFFICIAL_KEY, is_update, version_order};
-pub use link::{LinkCatalog, LinkConfig};
+pub use link::{BuiltApplets, BuiltFile, LinkCatalog, LinkConfig};
 pub use package::{PackageFacts, VariantFacts};

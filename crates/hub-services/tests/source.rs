@@ -8,7 +8,7 @@ use std::path::Path;
 
 use base64::Engine;
 use common::temp_home;
-use pocket_hub_services::{Hosts, Source, SourceError};
+use pocket_hub_services::{Hosts, Source, SourceError, Submodule, Tree};
 use sha2::{Digest, Sha512};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -55,7 +55,7 @@ async fn serve(files: Vec<(&str, Vec<u8>)>) -> Hosts {
             stream.write_all(&body).await.unwrap();
         }
     });
-    Hosts { npm: base.clone(), github: base }
+    Hosts { npm: base.clone(), github: base.clone(), github_api: base }
 }
 
 fn version(tarball: &str, of: &[u8]) -> Vec<u8> {
@@ -109,4 +109,53 @@ async fn a_repository_gives_one_of_its_folders() {
     assert_eq!(std::fs::read_to_string(folder.path().join("pocket.service.json")).unwrap(), "{\"id\":\"one\"}");
     let none = "github:someone/pocket-weather/services/two".parse::<Source>().unwrap().fetch(home.path(), &hosts).await.err().unwrap();
     assert_eq!(none.to_string(), "github:someone/pocket-weather#HEAD has no folder services/two");
+}
+
+#[tokio::test]
+async fn a_tree_is_the_repository_with_its_submodules() {
+    let home = temp_home();
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    let modules = "[submodule \"lib\"]\n\tpath = vendor/lib\n\turl = ../lib.git\n[submodule \"shell\"]\n\tpath = vendor/shell\n\turl = https://github.com/pocket-nexus/pocket-shell.git\n";
+    let hosts = serve(vec![
+        ("/me/applets/tar.gz/v2", archive(&[("applets-2/.gitmodules", modules), ("applets-2/hello/pocket.app.json", "{}"), ("applets-2/lib.ts", "1")])),
+        ("/repos/me/applets/contents/vendor/lib?ref=v2", format!("{{\"type\":\"submodule\",\"sha\":\"{commit}\"}}").into_bytes()),
+        ("/me/lib/tar.gz/0123456789abcdef0123456789abcdef01234567", archive(&[("lib-0123/index.ts", "2")])),
+    ])
+    .await;
+    let to = home.path().join("tree");
+    let source: Source = "github:me/applets/hello#v2".parse().unwrap();
+    let tree = source.fetch_tree(home.path(), &hosts, &to, &|module: &Submodule| module.repo == "pocket-shell").await.unwrap();
+    assert_eq!(tree, Tree { root: to.clone(), folder: "hello".into() });
+    assert!(to.join("hello/pocket.app.json").is_file() && to.join("lib.ts").is_file());
+    assert_eq!(std::fs::read_to_string(to.join("vendor/lib/index.ts")).unwrap(), "2");
+    assert!(!to.join("vendor/shell").exists(), "the caller brings it");
+
+    // A folder the repository does not have, and a submodule GitHub names no commit for.
+    let missing = "github:me/applets/bye#v2".parse::<Source>().unwrap().fetch_tree(home.path(), &hosts, &home.path().join("a"), &|_| true).await;
+    assert!(matches!(missing, Err(SourceError::NoFolder(_, folder)) if folder == "bye"));
+    let unknown = source.fetch_tree(home.path(), &hosts, &home.path().join("b"), &|_| false).await;
+    assert!(matches!(unknown, Err(SourceError::Fetch(text)) if text.contains("vendor/shell")));
+}
+
+#[tokio::test]
+async fn a_tree_from_a_folder_is_its_repository_without_what_tools_made() {
+    let home = temp_home();
+    let repository = home.path().join("repository");
+    let write = |name: &str| {
+        let path = repository.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, name).unwrap();
+    };
+    for name in [".git/HEAD", "hello/main.tsx", "lib/net.ts", "node_modules/x/index.js", "hello/node_modules/x/index.js", "crate/target/CACHEDIR.TAG", "crate/target/x.o", "hello/target/a.ts", "vendor/shell/a.ts"] {
+        write(name);
+    }
+    std::fs::write(repository.join(".gitmodules"), "[submodule \"shell\"]\n\tpath = vendor/shell\n\turl = https://github.com/pocket-nexus/pocket-shell\n").unwrap();
+    // The Hub's home inside the repository does not copy itself.
+    let to = repository.join("home/tree");
+    let source = Source::Path(repository.join("hello"));
+    let tree = source.fetch_tree(home.path(), &Hosts::default(), &to, &|_| true).await.unwrap();
+    assert_eq!(tree.folder, Path::new("hello"));
+    for (name, there) in [("hello/main.tsx", true), ("lib/net.ts", true), ("hello/target/a.ts", true), (".git", false), ("node_modules", false), ("hello/node_modules", false), ("crate/target", false), ("vendor/shell", false), ("home/tree", false)] {
+        assert_eq!(to.join(name).exists(), there, "{name}");
+    }
 }

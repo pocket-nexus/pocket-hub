@@ -142,12 +142,15 @@ impl Drop for Fetched {
 #[derive(Debug, Clone)]
 pub struct Hosts {
     pub npm: String,
+    /// The archives of GitHub's repositories.
     pub github: String,
+    /// GitHub's API, which names the commit of a submodule.
+    pub github_api: String,
 }
 
 impl Default for Hosts {
     fn default() -> Self {
-        Self { npm: "https://registry.npmjs.org".into(), github: "https://codeload.github.com".into() }
+        Self { npm: "https://registry.npmjs.org".into(), github: "https://codeload.github.com".into(), github_api: "https://api.github.com".into() }
     }
 }
 
@@ -167,13 +170,7 @@ impl Source {
         fs::create_dir_all(&folder)?;
         private_dir(&folder)?;
         let mut fetched = Fetched { path: folder.join("package.tar.gz"), folder: Some(folder.clone()) };
-        let client = reqwest::Client::builder()
-            .user_agent(USER_AGENT)
-            .https_only(hosts.npm.starts_with("https:"))
-            .connect_timeout(Duration::from_secs(30))
-            .read_timeout(Duration::from_secs(60))
-            .build()
-            .map_err(|error| SourceError::Fetch(error.to_string()))?;
+        let client = client(hosts)?;
         match self {
             Source::Path(_) => unreachable!("returned above"),
             Source::Url(url) => {
@@ -207,9 +204,22 @@ impl Source {
     }
 }
 
-async fn get(client: &reqwest::Client, url: &str) -> Result<reqwest::Response, SourceError> {
+pub(crate) fn client(hosts: &Hosts) -> Result<reqwest::Client, SourceError> {
+    reqwest::Client::builder()
+        .user_agent(USER_AGENT)
+        .https_only(hosts.npm.starts_with("https:"))
+        .connect_timeout(Duration::from_secs(30))
+        .read_timeout(Duration::from_secs(60))
+        .build()
+        .map_err(|error| SourceError::Fetch(error.to_string()))
+}
+
+pub(crate) async fn get(client: &reqwest::Client, url: &str) -> Result<reqwest::Response, SourceError> {
     let response = client.get(url).send().await.map_err(|error| SourceError::Fetch(format!("{url} cannot be reached: {error}")))?;
     let status = response.status();
+    if matches!(status.as_u16(), 403 | 429) && response.headers().get("x-ratelimit-remaining").is_some_and(|left| left == "0") {
+        return Err(SourceError::Fetch("GitHub answers this network no more questions for now, because it asked too many; try again in an hour".into()));
+    }
     if !status.is_success() {
         return Err(SourceError::Fetch(format!("{url} answered {status}")));
     }
@@ -236,7 +246,7 @@ async fn npm_version(client: &reqwest::Client, url: &str, source: &Source) -> Re
 }
 
 /// Streams `url` into the file `to`; the SHA-512 of what was written.
-async fn download(client: &reqwest::Client, url: &str, to: &Path) -> Result<Vec<u8>, SourceError> {
+pub(crate) async fn download(client: &reqwest::Client, url: &str, to: &Path) -> Result<Vec<u8>, SourceError> {
     let mut response = get(client, url).await?;
     let mut file = fs::File::create(to)?;
     let mut hash = Sha512::new();

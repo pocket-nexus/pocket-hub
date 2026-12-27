@@ -59,6 +59,28 @@ npx pocket-hub service logs com.example.weather -f
 **A service's code runs as you, with your files and your network.** Install the
 ones you trust. [sdk/service](sdk/service/README.md) has how to write one.
 
+**An applet** can come from its source instead of the store. Hub compiles it on
+this computer for the devices you paired, and each device then offers it on its
+Hub page:
+
+```sh
+npx pocket-hub applet install github:pocket-nexus/pocket-lody
+npx pocket-hub applet install github:pocket-nexus/applets/hn    # a folder of a repository
+npx pocket-hub applet install ./weather
+npx pocket-hub applets
+npx pocket-hub applet update dev.pocket-nexus.lody              # the newest source, compiled again
+```
+
+The first one also downloads the compiler. **Compiling runs code from the
+applet's repository as you**, as a service does.
+
+On a Tab5 an applet can run as machine code, which needs two compilers Hub does
+not download: [tsn](https://github.com/typenoon/tsn) and Espressif's
+`riscv32-esp-elf-gcc`, which comes with
+[ESP-IDF](https://docs.espressif.com/projects/esp-idf/en/stable/esp32p4/get-started/).
+Without them Hub installs the applet all the same, as bytecode, and says which
+one it did not find.
+
 ## What you need
 
 - A Mac with Apple silicon, on macOS 15 or later. There is no Intel build.

@@ -9,6 +9,7 @@ use bytes::Bytes;
 use pocket_hub_api::types::*;
 use pocket_hub_api::{ErrorKind, RpcError, methods};
 use pocket_hub_applet_store::{StoreError, is_update};
+use pocket_hub_applets::{BuildError, Stage};
 use pocket_hub_core::{DeviceHandle, LaunchTarget, OpError, Operation, family};
 use pocket_hub_services::{InstallError, Source, SourceError, StartError};
 use pocket_hub_setup::{DeviceFamily, DiscoverOptions, FTPD_PORT, InstallOptions, InstallTarget, InstalledProgram, InstalledPrograms, ReleaseError, ReleaseFetcher, ShellSource};
@@ -17,7 +18,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use crate::core::Core;
+use crate::core::{Core, paired_targets};
 use crate::server::{self, Client};
 use crate::{VERSION, map};
 
@@ -175,6 +176,26 @@ pub async fn dispatch(core: &Arc<Core>, client: &Client, id: &Value, method: &st
 
         methods::STORE_APPS => store_apps(core, params(method, value)?).await,
         methods::STORE_DETAILS => store_details(core, params(method, value)?).await,
+        methods::APPLETS_LIST => ok(AppletList { applets: core.built.list().iter().map(|applet| map::applet(core, applet)).collect() }),
+        methods::APPLETS_INSTALL => {
+            let p: AppletInstallParams = params(method, value)?;
+            applet_install(core, &p.source, p.targets, &progress).await
+        }
+        methods::APPLETS_UPDATE => {
+            let p: AppletIdParams = params(method, value)?;
+            let applet = core.built.get(&p.applet).ok_or_else(|| no_applet(&p.applet))?;
+            // The devices of now, and those it was compiled for by name.
+            let mut targets = paired_targets(&core.store);
+            targets.extend(applet.builds.into_keys());
+            targets.sort();
+            targets.dedup();
+            applet_install(core, &applet.source, Some(targets), &progress).await
+        }
+        methods::APPLETS_REMOVE => {
+            let p: AppletIdParams = params(method, value)?;
+            let removed = core.built.remove(&p.applet).await.map_err(|error| internal(format!("The applet {} could not be removed: {error}.", p.applet)))?;
+            if removed { ok(json!({})) } else { Err(no_applet(&p.applet)) }
+        }
         methods::STORE_SAMPLE => store_sample(core, params(method, value)?, &progress).await,
         methods::STORE_INSTALL => store_install(core, client, method, params(method, value)?, &progress).await,
         other => Err(RpcError::method_not_found(other)),
@@ -843,6 +864,39 @@ async fn service_install(core: &Core, p: ServiceInstallParams, progress: &Progre
         other => RpcError::op(ErrorKind::Service, map::sentence(&format!("The service package {source} could not be installed: {other}"))),
     })?;
     service_now(core, &report.service.id)
+}
+
+fn no_applet(id: &str) -> RpcError {
+    RpcError::op(ErrorKind::NotFound, format!("No applet {id} is installed from source."))
+}
+
+/// `applets.install` and `applets.update`: the source fetched, compiled for
+/// each target and offered to its devices.
+async fn applet_install(core: &Core, source: &str, targets: Option<Vec<String>>, progress: &Progress<'_>) -> Result<Value, RpcError> {
+    let from: Source = source.parse().map_err(|error: SourceError| invalid(map::sentence(&error.to_string())))?;
+    if let Source::Path(path) = &from
+        && !path.exists()
+    {
+        return Err(RpcError::op(ErrorKind::NotFound, format!("There is nothing at {}.", path.display())));
+    }
+    let targets = targets.unwrap_or_else(|| paired_targets(&core.store));
+    let applet = core
+        .built
+        .install(&from, &targets, &mut |stage, message| {
+            let stage = match stage {
+                Stage::Toolchain => "toolchain",
+                Stage::Fetching => "fetching",
+                Stage::Compiling => "compiling",
+            };
+            progress.send(AppletInstallProgress { stage: stage.into(), message });
+        })
+        .await
+        .map_err(|error| match error {
+            BuildError::NoTargets => invalid("No device is paired, so Hub does not know what to compile the applet for. Pair one, or name a target."),
+            BuildError::NotAnApplet(..) | BuildError::Source(SourceError::Unknown(_) | SourceError::NoFolder(..)) => invalid(map::sentence(&error.to_string())),
+            other => RpcError::op(ErrorKind::Applet, map::sentence(&format!("The applet {from} could not be installed: {other}"))),
+        })?;
+    ok(map::applet(core, &applet))
 }
 
 async fn runtime(core: &Core, p: RuntimeParams, progress: &Progress<'_>) -> Result<Value, RpcError> {

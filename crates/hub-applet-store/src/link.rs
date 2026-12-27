@@ -5,6 +5,9 @@
 //! - **The offer of a target** is every app of the held catalog with a
 //!   variant for the device's `hello.target` whose package is verified in
 //!   the cache (`AppletStore::offer`), cut by the row rules (`pager::rows`).
+//! - **Applets Hub compiled itself** (`BuiltApplets`) are offered with them,
+//!   and in place of the store's applet of the same id: the owner chose that
+//!   source. Their packages are files of this computer; nothing is downloaded.
 //! - **One revision for the Hub**, raised when the rows of a target some
 //!   device fetched change; `catalog.changed` then goes to the linked devices
 //!   of those targets. Pages are served from a snapshot per connection
@@ -25,6 +28,7 @@
 use std::collections::HashMap;
 use std::io::Read;
 use std::os::unix::fs::FileExt;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -57,6 +61,25 @@ impl Default for LinkConfig {
     }
 }
 
+/// A package Hub made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltFile {
+    pub path: PathBuf,
+    /// The footer hash, 16 hex digits.
+    pub hash: String,
+    pub bytes: u64,
+}
+
+/// The applets Hub compiles from source, as the link offers them.
+pub trait BuiltApplets: Send + Sync {
+    fn rows(&self, target: &str) -> Vec<Row>;
+    fn file(&self, app: &str, target: &str) -> Option<BuiltFile>;
+    /// A device of `target` reads the catalog: what it lacks is compiled.
+    fn wanted(self: Arc<Self>, target: &str);
+    /// One message per change of the rows.
+    fn subscribe(&self) -> tokio::sync::broadcast::Receiver<()>;
+}
+
 type Notifier = Box<dyn Fn(Vec<String>) + Send + Sync>;
 
 struct LinkState {
@@ -68,6 +91,7 @@ struct LinkState {
 
 struct Inner {
     store: Arc<AppletStore>,
+    built: Option<Arc<dyn BuiltApplets>>,
     config: LinkConfig,
     state: Mutex<LinkState>,
     notifier: OnceLock<Notifier>,
@@ -84,8 +108,8 @@ fn error(code: &str, message: impl Into<String>) -> ErrorReply {
 }
 
 impl LinkCatalog {
-    pub fn new(store: Arc<AppletStore>, config: LinkConfig) -> Self {
-        Self { inner: Arc::new(Inner { store, config, state: Mutex::new(LinkState { rev: 1, served: HashMap::new(), snapshots: Snapshots::default() }), notifier: OnceLock::new() }) }
+    pub fn new(store: Arc<AppletStore>, built: Option<Arc<dyn BuiltApplets>>, config: LinkConfig) -> Self {
+        Self { inner: Arc::new(Inner { store, built, config, state: Mutex::new(LinkState { rev: 1, served: HashMap::new(), snapshots: Snapshots::default() }), notifier: OnceLock::new() }) }
     }
 
     /// Who sends `catalog.changed`: called with the targets whose offer
@@ -95,18 +119,40 @@ impl LinkCatalog {
         let _ = self.inner.notifier.set(Box::new(notifier));
     }
 
-    /// Follows the store client's changes. Runs until the client is gone.
+    /// Follows the store client's changes and those of Hub's own applets.
+    /// Runs until the client is gone.
     pub fn start(&self) -> tokio::task::JoinHandle<()> {
+        use tokio::sync::broadcast::error::RecvError;
         let this = self.clone();
         let mut events = self.inner.store.subscribe();
+        let mut built = self.inner.built.as_ref().map(|built| built.subscribe());
         tokio::spawn(async move {
             loop {
-                match events.recv().await {
-                    Ok(StoreEvent::Catalog { .. } | StoreEvent::Packages) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => this.recompute(),
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                let changed = async {
+                    match built.as_mut() {
+                        Some(built) => built.recv().await,
+                        None => std::future::pending().await,
+                    }
+                };
+                tokio::select! {
+                    event = events.recv() => match event {
+                        Ok(StoreEvent::Catalog { .. } | StoreEvent::Packages) | Err(RecvError::Lagged(_)) => this.recompute(),
+                        Err(RecvError::Closed) => return,
+                    },
+                    event = changed => match event {
+                        Ok(()) | Err(RecvError::Lagged(_)) => this.recompute(),
+                        Err(RecvError::Closed) => return,
+                    },
                 }
             }
         })
+    }
+
+    /// The offer of `target` now: Hub's own applets, then the store's.
+    /// `pager::rows` keeps the first of an id.
+    fn rows(&self, target: &str) -> Vec<Row> {
+        let built = self.inner.built.as_ref().map(|built| built.rows(target)).unwrap_or_default();
+        pager::rows(built.into_iter().chain(self.inner.store.offer(target)))
     }
 
     /// The revision of the offer now.
@@ -119,7 +165,7 @@ impl LinkCatalog {
     pub fn recompute(&self) {
         let targets: Vec<String> = self.inner.state.lock().unwrap().served.keys().cloned().collect();
         let now: Vec<(String, Vec<Row>)> = targets.into_iter().map(|target| {
-            let rows = pager::rows(self.inner.store.offer(&target));
+            let rows = self.rows(&target);
             (target, rows)
         }).collect();
         let changed: Vec<String> = {
@@ -151,7 +197,10 @@ impl LinkCatalog {
                 // packages are made ready, each followed by `catalog.changed`.
                 self.inner.store.refresh_if_stale();
                 self.inner.store.prefetch(vec![call.target.clone()]);
-                let rows = pager::rows(self.inner.store.offer(&call.target));
+                if let Some(built) = &self.inner.built {
+                    built.clone().wanted(&call.target);
+                }
+                let rows = self.rows(&call.target);
                 let mut state = self.inner.state.lock().unwrap();
                 state.served.insert(call.target.clone(), rows.clone());
                 let rev = state.rev;
@@ -173,6 +222,9 @@ impl LinkCatalog {
             Some(Value::String(app)) if !app.is_empty() && encoded_bytes(app) <= APP_ID_BYTES => app.clone(),
             _ => return Err(error("malformed", "app is an id of 1 to 128 bytes")),
         };
+        if let Some(file) = self.inner.built.as_ref().and_then(|built| built.file(&app, &call.target)) {
+            return send(&call, &app, &file, || {}).await;
+        }
         let store = &self.inner.store;
         let entry = store
             .held()
@@ -196,43 +248,50 @@ impl LinkCatalog {
         if facts.variant(&call.target).is_none() {
             return Err(error("not_found", format!("the package of {app} has no variant for {}", call.target)));
         }
-        if facts.bytes > INSTALL_MAX_BYTES {
-            return Err(error("too_large", "the package is larger than 24 MiB"));
-        }
-        // Size and hash from one open descriptor (§6.4): the footer is read
-        // through it and the stream reads the same file, so a file replaced
-        // meanwhile streams one consistent version. The cache never rewrites
-        // a name, so the footer must be the one Hub verified.
-        let path = store.package_path(&entry.package);
-        let opened = tokio::task::spawn_blocking(move || -> std::io::Result<(std::fs::File, u64, String)> {
-            let file = std::fs::File::open(&path)?;
-            let size = file.metadata()?.len();
-            let mut footer = [0u8; 8];
-            file.read_exact_at(&mut footer, size.saturating_sub(8))?;
-            Ok((file, size, format!("{:016x}", u64::from_le_bytes(footer))))
-        })
-        .await
-        .map_err(|_| error("internal", "the package could not be opened"))?;
-        let (file, size, hash) = opened.map_err(|failure| error("internal", format!("the package could not be read: {failure}")))?;
-        if size != facts.bytes || hash != facts.hash {
-            store.invalidate(&entry.package);
-            return Err(error("internal", "the cached package changed; Hub downloads it again"));
-        }
-        let mut head = Map::new();
-        head.insert("t".into(), json!("install.head"));
-        head.insert("app".into(), json!(entry.id));
-        head.insert("hash".into(), json!(hash));
-        head.insert("bytes".into(), json!(size));
-        call.sink.progress(head);
-        let stream = stream_file(file, size, &call);
-        tokio::select! {
-            result = stream => result?,
-            cause = call.cancel.cancelled() => return Err(error(cause.code(), "the install ended")),
-        }
-        call.sink.end();
-        tracing::info!(device = %call.device, app = %entry.id, version = %entry.version, bytes = size, "an applet was installed over the link");
-        Ok(json!({"bytes": size}))
+        let file = BuiltFile { path: store.package_path(&entry.package), hash: facts.hash.clone(), bytes: facts.bytes };
+        send(&call, &entry.id, &file, || store.invalidate(&entry.package)).await
     }
+}
+
+/// `install.head` and the package's bytes. `changed` runs when the file is
+/// not the one its hash names.
+async fn send(call: &DeviceCall, app: &str, package: &BuiltFile, changed: impl FnOnce()) -> Result<Value, ErrorReply> {
+    if package.bytes > INSTALL_MAX_BYTES {
+        return Err(error("too_large", "the package is larger than 24 MiB"));
+    }
+    // Size and hash from one open descriptor (§6.4): the footer is read
+    // through it and the stream reads the same file, so a file replaced
+    // meanwhile streams one consistent version. Hub never rewrites a
+    // package's name, so the footer must be the one Hub knows.
+    let path = package.path.clone();
+    let opened = tokio::task::spawn_blocking(move || -> std::io::Result<(std::fs::File, u64, String)> {
+        let file = std::fs::File::open(&path)?;
+        let size = file.metadata()?.len();
+        let mut footer = [0u8; 8];
+        file.read_exact_at(&mut footer, size.saturating_sub(8))?;
+        Ok((file, size, format!("{:016x}", u64::from_le_bytes(footer))))
+    })
+    .await
+    .map_err(|_| error("internal", "the package could not be opened"))?;
+    let (file, size, hash) = opened.map_err(|failure| error("internal", format!("the package could not be read: {failure}")))?;
+    if size != package.bytes || hash != package.hash {
+        changed();
+        return Err(error("internal", "the package on this computer changed; ask again"));
+    }
+    let mut head = Map::new();
+    head.insert("t".into(), json!("install.head"));
+    head.insert("app".into(), json!(app));
+    head.insert("hash".into(), json!(hash));
+    head.insert("bytes".into(), json!(size));
+    call.sink.progress(head);
+    let stream = stream_file(file, size, call);
+    tokio::select! {
+        result = stream => result?,
+        cause = call.cancel.cancelled() => return Err(error(cause.code(), "the install ended")),
+    }
+    call.sink.end();
+    tracing::info!(device = %call.device, app, bytes = size, "an applet was installed over the link");
+    Ok(json!({"bytes": size}))
 }
 
 /// The file's `size` bytes on the request's stream, under the device's credit.

@@ -6,6 +6,7 @@ members = [
     "crates/hub-core",
     "crates/hub-net",
     "crates/hub-applet-store",
+    "crates/hub-applets",
     "crates/hub-setup",
     "crates/hub-services",
     "crates/hub-api",
@@ -26,6 +27,7 @@ pocket-hub-store = { path = "crates/hub-store" }
 pocket-hub-core = { path = "crates/hub-core" }
 pocket-hub-net = { path = "crates/hub-net" }
 pocket-hub-applet-store = { path = "crates/hub-applet-store" }
+pocket-hub-applets = { path = "crates/hub-applets" }
 pocket-hub-setup = { path = "crates/hub-setup" }
 pocket-hub-services = { path = "crates/hub-services" }
 pocket-hub-api = { path = "crates/hub-api" }

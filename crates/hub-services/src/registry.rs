@@ -15,20 +15,17 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::child::InheritNothing;
 use crate::archive::{self, ArchiveError};
 use crate::manifest::{valid_id, Manifest, ManifestError, MANIFEST_FILE};
 use crate::runtime::{BunRuntime, RuntimeError};
-use crate::util::{epoch_ms, inherited_env, path_with, private_dir, random_hex, write_atomic};
+use crate::tool::{ToolError, run_bun};
+use crate::util::{epoch_ms, private_dir, random_hex, write_atomic};
 
 const CURRENT_FILE: &str = "current.json";
-/// The output of `bun install` kept in a report: its end, where errors are.
-const MAX_INSTALL_OUTPUT: usize = 64 * 1024;
 
 /// An installed service: the current version of one id.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -86,8 +83,8 @@ pub enum InstallError {
     Runtime(#[from] RuntimeError),
     #[error("`bun install --frozen-lockfile` failed ({status}):\n{output}")]
     Dependencies { status: String, output: String },
-    #[error("`bun install --frozen-lockfile` did not finish in {seconds} s:\n{output}")]
-    DependencyTimeout { seconds: u64, output: String },
+    #[error("`bun install --frozen-lockfile` did not finish in {seconds} s")]
+    DependencyTimeout { seconds: u64 },
     #[error("installing the package: {0}")]
     Io(#[from] io::Error),
 }
@@ -293,41 +290,15 @@ impl Registry {
     /// output (both streams) goes into the report or the error.
     async fn install_dependencies(&self, root: &Path) -> Result<DependencyInstall, InstallError> {
         let bun = self.runtime.ensure().await?;
-        let mut command = tokio::process::Command::new(&bun);
-        command
-            .args(["install", "--frozen-lockfile"])
-            .current_dir(root)
-            .env_clear()
-            .envs(inherited_env())
-            .env("PATH", path_with(&bun))
-            .env("NO_COLOR", "1")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(0)
-            .kill_on_drop(true)
-            // Lifecycle scripts run here: no descriptor of Hub's.
-            .inherit_nothing();
         let started = Instant::now();
-        let child = command.spawn()?;
-        let pid = child.id();
-        let output = match tokio::time::timeout(self.install_timeout, child.wait_with_output()).await {
-            Ok(output) => output?,
-            Err(_) => {
-                // The whole group: `bun install` runs lifecycle scripts.
-                if let Some(pid) = pid {
-                    crate::util::signal_group(pid, libc::SIGKILL);
-                }
-                return Err(InstallError::DependencyTimeout { seconds: self.install_timeout.as_secs(), output: String::new() });
-            }
-        };
-        let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
-        text.push_str(&String::from_utf8_lossy(&output.stderr));
-        let text = tail(text.trim(), MAX_INSTALL_OUTPUT);
-        if !output.status.success() {
-            return Err(InstallError::Dependencies { status: output.status.to_string(), output: text });
+        let ran = run_bun(&bun, ["install", "--frozen-lockfile"], root, self.install_timeout).await.map_err(|error| match error {
+            ToolError::Timeout(seconds) => InstallError::DependencyTimeout { seconds },
+            ToolError::Io(error) => InstallError::Io(error),
+        })?;
+        if !ran.success {
+            return Err(InstallError::Dependencies { status: ran.status, output: ran.text });
         }
-        Ok(DependencyInstall::Installed { output: text, millis: started.elapsed().as_millis() as u64 })
+        Ok(DependencyInstall::Installed { output: ran.text, millis: started.elapsed().as_millis() as u64 })
     }
 
     /// Removes every version folder of `id` not named in `keep`, between
@@ -394,16 +365,4 @@ fn package_root(unpacked: &Path) -> PathBuf {
         [only] if only.file_type().is_ok_and(|kind| kind.is_dir()) => only.path(),
         _ => unpacked.to_path_buf(),
     }
-}
-
-/// The last `max` bytes of `text`, on a character boundary.
-fn tail(text: &str, max: usize) -> String {
-    if text.len() <= max {
-        return text.to_owned();
-    }
-    let mut start = text.len() - max;
-    while !text.is_char_boundary(start) {
-        start += 1;
-    }
-    format!("…{}", &text[start..])
 }

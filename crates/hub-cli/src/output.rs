@@ -366,6 +366,37 @@ pub fn services(services: &[Service]) -> String {
     table(&["ID", "VERSION", "ADDRESS", "PID", "CHANNELS", "STATE"], rows)
 }
 
+pub fn applets(applets: &[Applet]) -> String {
+    if applets.is_empty() {
+        return "No applet is installed from source.".into();
+    }
+    let rows = applets
+        .iter()
+        .flat_map(|applet| {
+            applet.builds.iter().map(move |build| {
+                let state = match &build.error {
+                    Some(error) => format!("failed: {}", error.lines().next().unwrap_or_default()),
+                    None => build.note.clone().unwrap_or_else(|| "ready".into()),
+                };
+                vec![applet.id.clone(), applet.version.clone(), build.target.clone(), build.bytes.map(size).unwrap_or_else(|| "-".into()), state, applet.source.clone()]
+            })
+        })
+        .collect();
+    table(&["ID", "VERSION", "TARGET", "SIZE", "STATE", "SOURCE"], rows)
+}
+
+/// What an install left: a line per device target.
+pub fn installed_applet(applet: &Applet) -> String {
+    let mut lines = vec![format!("Installed {} {} ({}).", applet.title, applet.version, applet.id)];
+    for build in &applet.builds {
+        lines.push(match (&build.error, &build.note) {
+            (Some(error), _) => format!("  {}: no package: {error}", build.target),
+            (None, note) => format!("  {}: {}, offered on the device's Hub page{}", build.target, size(build.bytes.unwrap_or(0)), note.as_ref().map(|note| format!(". {note}")).unwrap_or_default()),
+        });
+    }
+    lines.join("\n")
+}
+
 /// A free-form object (a device's runtime status) as `key: value` lines.
 pub fn fields(value: &Value) -> String {
     match value {

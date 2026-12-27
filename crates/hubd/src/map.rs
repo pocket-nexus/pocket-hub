@@ -9,6 +9,8 @@ use pocket_hub_core::{DeviceSnapshot, OpError, Operation, PairError, family};
 use pocket_hub_services::{ServiceState, ServiceStatus, InstalledService, LogLine, LogStream};
 use pocket_hub_setup::{InstallReport, InstallTarget, PairingOutcome, ProgramAction, Progress, Stage};
 
+use crate::core::Core;
+
 // ---------------------------------------------------------------------------
 // The device mutex's holder
 // ---------------------------------------------------------------------------
@@ -115,6 +117,27 @@ pub fn carrier_name(kind: pocket_hub_core::CarrierKind) -> String {
 /// ended without a `CLOSE` (hub-core's `CloseInfo { by: "carrier", code: None }`).
 pub fn unlinked_code(code: Option<&str>) -> String {
     code.unwrap_or("lost").to_owned()
+}
+
+/// An applet compiled from source, as §2 names its members.
+pub fn applet(core: &Core, applet: &pocket_hub_applets::Applet) -> api::Applet {
+    let builds = applet
+        .builds
+        .iter()
+        .map(|(target, build)| {
+            let package = build.package.as_ref();
+            api::AppletBuild {
+                target: target.clone(),
+                at: build.at,
+                package: package.map(|package| core.built.package_path(&applet.id, package).display().to_string()),
+                bytes: package.map(|package| package.bytes),
+                hash: package.map(|package| package.hash.clone()),
+                note: package.and_then(|package| package.note.clone()),
+                error: build.error.clone(),
+            }
+        })
+        .collect();
+    api::Applet { id: applet.id.clone(), title: applet.title.clone(), version: applet.version.clone(), summary: applet.summary.clone(), source: applet.source.clone(), installed_at: applet.installed_at, builds }
 }
 
 /// A sentence from one of hub-core's lower-case phrases.

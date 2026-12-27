@@ -205,17 +205,22 @@ pub fn unpack_tar_gz(archive: &Path, root: &Path) -> Result<(), ArchiveError> {
 /// Copies the folder `source` into the empty folder `root`, leaving out the
 /// top-level names in `skip`.
 pub fn copy_folder(source: &Path, root: &Path, skip: &[&str]) -> Result<(), ArchiveError> {
+    copy_where(source, root, &|rel| !(rel.components().count() == 1 && skip.iter().any(|skip| rel == Path::new(skip))))
+}
+
+/// Copies what `keep` takes, by its path in the folder, of the folder `source`
+/// into the empty folder `root`. A folder it refuses is not entered.
+pub fn copy_where(source: &Path, root: &Path, keep: &dyn Fn(&Path) -> bool) -> Result<(), ArchiveError> {
     let mut writer = Writer { root, bytes: 0, entries: 0 };
     let mut stack = vec![PathBuf::new()];
     while let Some(rel) = stack.pop() {
         let mut children: Vec<_> = fs::read_dir(source.join(&rel))?.collect::<Result<_, _>>()?;
         children.sort_by_key(|child| child.file_name());
         for child in children {
-            let name = child.file_name();
-            if rel.as_os_str().is_empty() && skip.iter().any(|skip| name == *skip) {
+            let child_rel = checked(&rel.join(child.file_name()))?;
+            if !keep(&child_rel) {
                 continue;
             }
-            let child_rel = checked(&rel.join(&name))?;
             let meta = fs::symlink_metadata(child.path())?;
             let kind = meta.file_type();
             if kind.is_dir() {

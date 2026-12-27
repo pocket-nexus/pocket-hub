@@ -55,6 +55,18 @@ pub fn cut(text: &str, max: usize) -> &str {
     &text[..end]
 }
 
+/// The last `max` bytes of `text`, on a character boundary.
+pub fn tail(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_owned();
+    }
+    let mut start = text.len() - max;
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    format!("…{}", &text[start..])
+}
+
 /// The variables a child of Hub (a service, `bun install`) keeps from Hub's
 /// own environment: what Bun needs to find programs, write temporary files,
 /// reach the network through the owner's proxy and trust their certificates,

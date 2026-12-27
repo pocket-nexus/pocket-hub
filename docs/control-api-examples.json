@@ -1,6 +1,189 @@
 {
   "about": "Lines pocket-hubd wrote and read in crates/hubd/tests/e2e.rs (POCKET_HUB_UPDATE_EXAMPLES=1 cargo test -p pocket-hubd --test e2e writes this file again). One example per method (request, answer, and the last progress notification of each phase), notification a client sends, event topic and error kind or code. What belongs to the computer and the run that made it is replaced: paths (the repository is /path/to/pocket-hub, Hub's home /tmp/hub-home, the test's files /tmp/work), ids made in the run, times (2026-01-01), pids, loopback ports and byte counts between 0 and the total.",
   "methods": {
+    "applets.install": {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 59,
+        "method": "applets.install",
+        "params": {
+          "source": "/tmp/work/applet"
+        }
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 59,
+        "result": {
+          "id": "com.example.weather",
+          "title": "Weather",
+          "version": "0.1.0",
+          "summary": "The week ahead.",
+          "source": "/tmp/work/applet",
+          "installedAt": 1767225600000,
+          "builds": [
+            {
+              "target": "3ds-dev",
+              "at": 1767225600000,
+              "package": null,
+              "bytes": null,
+              "hash": null,
+              "note": null,
+              "error": "3ds-dev does not provide input.touch, which the applet needs"
+            },
+            {
+              "target": "tab5-home",
+              "at": 1767225600000,
+              "package": "/tmp/hub-home/applets/com.example.weather/packages/tab5-home-91a0804981a9c26e.pocket",
+              "bytes": 4440,
+              "hash": "91a0804981a9c26e",
+              "note": null,
+              "error": null
+            }
+          ]
+        }
+      },
+      "progress": [
+        {
+          "jsonrpc": "2.0",
+          "method": "progress",
+          "params": {
+            "stage": "fetching",
+            "message": "Fetching /tmp/work/applet.",
+            "id": 59
+          }
+        },
+        {
+          "jsonrpc": "2.0",
+          "method": "progress",
+          "params": {
+            "stage": "compiling",
+            "message": "Compiling Weather 0.1.0 for tab5-home.",
+            "id": 59
+          }
+        }
+      ]
+    },
+    "applets.list": {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 60,
+        "method": "applets.list",
+        "params": {}
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 60,
+        "result": {
+          "applets": [
+            {
+              "id": "com.example.weather",
+              "title": "Weather",
+              "version": "0.1.0",
+              "summary": "The week ahead.",
+              "source": "/tmp/work/applet",
+              "installedAt": 1767225600000,
+              "builds": [
+                {
+                  "target": "3ds-dev",
+                  "at": 1767225600000,
+                  "package": null,
+                  "bytes": null,
+                  "hash": null,
+                  "note": null,
+                  "error": "3ds-dev does not provide input.touch, which the applet needs"
+                },
+                {
+                  "target": "tab5-home",
+                  "at": 1767225600000,
+                  "package": "/tmp/hub-home/applets/com.example.weather/packages/tab5-home-91a0804981a9c26e.pocket",
+                  "bytes": 4440,
+                  "hash": "91a0804981a9c26e",
+                  "note": null,
+                  "error": null
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "applets.remove": {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 65,
+        "method": "applets.remove",
+        "params": {
+          "applet": "com.example.weather"
+        }
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 65,
+        "result": {}
+      }
+    },
+    "applets.update": {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 61,
+        "method": "applets.update",
+        "params": {
+          "applet": "com.example.weather"
+        }
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 61,
+        "result": {
+          "id": "com.example.weather",
+          "title": "Weather",
+          "version": "0.2.0",
+          "summary": "The week ahead.",
+          "source": "/tmp/work/applet",
+          "installedAt": 1767225600000,
+          "builds": [
+            {
+              "target": "3ds-dev",
+              "at": 1767225600000,
+              "package": null,
+              "bytes": null,
+              "hash": null,
+              "note": null,
+              "error": "3ds-dev does not provide input.touch, which the applet needs"
+            },
+            {
+              "target": "tab5-home",
+              "at": 1767225600000,
+              "package": "/tmp/hub-home/applets/com.example.weather/packages/tab5-home-218dca68e6a84f71.pocket",
+              "bytes": 4440,
+              "hash": "218dca68e6a84f71",
+              "note": null,
+              "error": null
+            }
+          ]
+        }
+      },
+      "progress": [
+        {
+          "jsonrpc": "2.0",
+          "method": "progress",
+          "params": {
+            "stage": "fetching",
+            "message": "Fetching /tmp/work/applet.",
+            "id": 61
+          }
+        },
+        {
+          "jsonrpc": "2.0",
+          "method": "progress",
+          "params": {
+            "stage": "compiling",
+            "message": "Compiling Weather 0.2.0 for tab5-home.",
+            "id": 61
+          }
+        }
+      ]
+    },
     "devices.forget": {
       "request": {
         "jsonrpc": "2.0",
@@ -471,13 +654,13 @@
     "hub.shutdown": {
       "request": {
         "jsonrpc": "2.0",
-        "id": 69,
+        "id": 77,
         "method": "hub.shutdown",
         "params": {}
       },
       "response": {
         "jsonrpc": "2.0",
-        "id": 69,
+        "id": 77,
         "result": {}
       }
     },
@@ -706,7 +889,7 @@
     "services.remove": {
       "request": {
         "jsonrpc": "2.0",
-        "id": 64,
+        "id": 72,
         "method": "services.remove",
         "params": {
           "id": "dev.pocket-nexus.link-channel"
@@ -714,7 +897,7 @@
       },
       "response": {
         "jsonrpc": "2.0",
-        "id": 64,
+        "id": 72,
         "result": {}
       }
     },
@@ -1294,6 +1477,13 @@
     }
   },
   "events": {
+    "applets.changed": {
+      "jsonrpc": "2.0",
+      "method": "event",
+      "params": {
+        "topic": "applets.changed"
+      }
+    },
     "device.changed": {
       "jsonrpc": "2.0",
       "method": "event",
@@ -1557,6 +1747,27 @@
         }
       }
     },
+    "applet": {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 62,
+        "method": "applets.update",
+        "params": {
+          "applet": "com.example.weather"
+        }
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 62,
+        "error": {
+          "code": 1,
+          "message": "The applet /tmp/work/applet could not be installed: for 3ds-dev: 3ds-dev does not provide input.touch, which the applet needs\nfor tab5-home: tab5-home does not provide input.touch, which the applet needs.",
+          "data": {
+            "kind": "applet"
+          }
+        }
+      }
+    },
     "busy": {
       "request": {
         "jsonrpc": "2.0",
@@ -1745,7 +1956,7 @@
     "service": {
       "request": {
         "jsonrpc": "2.0",
-        "id": 67,
+        "id": 75,
         "method": "services.start",
         "params": {
           "id": "dev.test.broken"
@@ -1753,7 +1964,7 @@
       },
       "response": {
         "jsonrpc": "2.0",
-        "id": 67,
+        "id": 75,
         "error": {
           "code": 1,
           "message": "The service did not start: the process exited before its service.hello (exited with code 3).",

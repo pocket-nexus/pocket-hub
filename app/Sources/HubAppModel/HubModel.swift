@@ -254,7 +254,8 @@ public final class HubModel {
         case .hubChanged(let identity):
             hub = identity
             status?.name = identity.name
-        case .unknown:
+        // The app has no page for applets from source: the command line does them.
+        case .appletsChanged, .unknown:
             break
         }
     }

@@ -17,6 +17,8 @@ public struct HubOperationError: Error, Sendable, Equatable {
         case store
         /// A pairing by a code did not complete.
         case pairing
+        /// An applet could not be compiled from its source.
+        case applet
         case `internal`
         /// A kind this client does not know; treated like `internal`.
         case other(String)
@@ -34,6 +36,7 @@ public struct HubOperationError: Error, Sendable, Equatable {
             case "release": self = .release
             case "store": self = .store
             case "pairing": self = .pairing
+            case "applet": self = .applet
             case "internal": self = .internal
             default: self = .other(rawValue)
             }
@@ -52,6 +55,7 @@ public struct HubOperationError: Error, Sendable, Equatable {
             case .release: "release"
             case .store: "store"
             case .pairing: "pairing"
+            case .applet: "applet"
             case .internal: "internal"
             case .other(let raw): raw
             }

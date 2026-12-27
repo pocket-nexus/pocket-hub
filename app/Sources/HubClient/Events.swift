@@ -13,6 +13,8 @@ public enum HubEvent: Sendable, Hashable {
     case serviceRemoved(id: String)
     case serviceLog(id: String, line: ServiceLogLine)
     case hubChanged(HubIdentity)
+    /// An applet compiled from source came, changed or went: call `applets.list` again.
+    case appletsChanged
     /// The catalog Hub holds, or what it has cached of it, changed: call `store.apps` again.
     case storeChanged(fetchedAt: EpochMilliseconds)
     /// A topic this client does not know, kept whole.
@@ -29,6 +31,7 @@ public enum HubEvent: Sendable, Hashable {
         case serviceRemoved = "service.removed"
         case serviceLog = "service.log"
         case hubChanged = "hub.changed"
+        case appletsChanged = "applets.changed"
         case storeChanged = "store.changed"
     }
 
@@ -54,6 +57,7 @@ public enum HubEvent: Sendable, Hashable {
         case .serviceRemoved: self = .serviceRemoved(id: try member("id"))
         case .serviceLog: self = .serviceLog(id: try member("id"), line: try params.decode())
         case .hubChanged: self = .hubChanged(try member("hub"))
+        case .appletsChanged: self = .appletsChanged
         case .storeChanged: self = .storeChanged(fetchedAt: try member("fetchedAt"))
         case nil: self = .unknown(topic: topic, params: params)
         }
@@ -66,8 +70,8 @@ public enum HubEvent: Sendable, Hashable {
         case .pairingChanged: .pairing
         case .serviceChanged, .serviceRemoved, .serviceLog: .services
         case .hubChanged: .hub
-        // A hint to call store.apps again; it carries no state to roll back.
-        case .storeChanged, .unknown: .other
+        // Hints to call a list again; they carry no state to roll back.
+        case .appletsChanged, .storeChanged, .unknown: .other
         }
     }
 

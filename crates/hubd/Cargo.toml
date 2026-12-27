@@ -18,6 +18,7 @@ path = "src/main.rs"
 pocket-link.workspace = true
 pocket-hub-api.workspace = true
 pocket-hub-applet-store.workspace = true
+pocket-hub-applets.workspace = true
 pocket-hub-core.workspace = true
 pocket-hub-services.workspace = true
 pocket-hub-net.workspace = true

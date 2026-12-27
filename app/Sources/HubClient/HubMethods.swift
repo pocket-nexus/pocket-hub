@@ -202,6 +202,32 @@ extension HubCalling {
         return try await call("services.logs", params: .object(params))["lines"].orThrow("lines").decoded()
     }
 
+    // MARK: Applets from source
+
+    public func sourceApplets() async throws -> [SourceApplet] {
+        try await call("applets.list")["applets"].orThrow("applets").decoded()
+    }
+
+    /// Compiles the applet at `source` for `targets`, or for the paired
+    /// devices. `source` as in `installService`.
+    public func installApplet(source: String, targets: [String]? = nil, progress: (@Sendable (ServiceInstallProgress) -> Void)? = nil) async throws -> SourceApplet {
+        var params: [String: JSONValue] = ["source": .string(source)]
+        if let targets { params["targets"] = .array(targets.map(JSONValue.string)) }
+        return try await call("applets.install", params: .object(params), progress: typed(progress)).decoded()
+    }
+
+    /// Fetches the applet's source again and compiles it.
+    public func updateApplet(_ applet: String, progress: (@Sendable (ServiceInstallProgress) -> Void)? = nil) async throws -> SourceApplet {
+        try await call("applets.update", params: ["applet": .string(applet)], progress: typed(progress)).decoded()
+    }
+
+    /// Deletes the applet's source and packages from this computer; devices keep their copy.
+    public func removeApplet(_ applet: String) async throws {
+        _ = try await call("applets.remove", params: ["applet": .string(applet)])
+    }
+
+    // MARK: The runtime
+
     /// The Bun runtime's state; with `install` Hub downloads Bun now.
     public func bunRuntime(install: Bool = false, progress: (@Sendable (ByteProgress) -> Void)? = nil) async throws -> BunRuntime {
         let params: JSONValue = install ? ["install": true] : [:]

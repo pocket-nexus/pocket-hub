@@ -89,6 +89,7 @@ commands about it. `npm/` packs the two programs per platform.
 | `crates/hub-services` | The Bun runtime (downloaded on demand), service packages, their processes and the service socket |
 | `crates/hub-net` | `net.http`: a device's HTTP requests performed by Hub, with the destination policy, and the ones to a service's address |
 | `crates/hub-applet-store` | The applet store's client (the catalog, verified packages, icons, and an app's details as the store reads them out of its package), and the link's `catalog` and `install` served from it |
+| `crates/hub-applets` | Applets compiled from source: the compiler (Pocket Shell at a commit this repository names, downloaded on demand), the installed sources and their packages |
 | `crates/hub-api` | The control API's types and client, shared by the two binaries |
 | `crates/hubd` | `pocket-hubd`, the resident core and the control API's server |
 | `crates/hub-cli` | `pocket-hub`, the command line |
@@ -172,6 +173,16 @@ processes a test started, by pid.
 `docs/control-api-examples.json` is written by the end-to-end test
 (`POCKET_HUB_UPDATE_EXAMPLES=1 cargo test -p pocket-hubd --test e2e`) and
 checked by it otherwise; the app's tests decode every object in it.
+
+### The applet compiler
+
+`crates/hub-applets/src/toolchain.rs` names two commits: Pocket Shell's, and
+PocketJS's, which is `vendor/pocketjs` of that Pocket Shell. They move together,
+and with the devices' software: a device refuses a package compiled against
+another host contract. `cargo test -p pocket-hub-applets -- --ignored` asks
+GitHub whether the two belong together. To compile with a checkout of Pocket
+Shell instead, set it up with `bun run setup` and start the core with
+`--toolchain <folder>`.
 
 ### Trying a link
 

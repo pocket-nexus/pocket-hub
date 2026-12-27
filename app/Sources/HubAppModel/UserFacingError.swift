@@ -94,7 +94,8 @@ public struct UserFacingError: Error, Identifiable, Sendable, Equatable {
                 self.init(title: String(localized: "The device wasn't paired."),
                           advice: String(localized: "Check the code on the device and try again."),
                           detail: detail)
-            case .internal, .other:
+            // `applet`: the app installs no applet from source.
+            case .applet, .internal, .other:
                 self.init(title: String(localized: "Something went wrong in Pocket Hub."),
                           advice: String(localized: "Try again. If it keeps happening, restart Pocket Hub."),
                           detail: detail)

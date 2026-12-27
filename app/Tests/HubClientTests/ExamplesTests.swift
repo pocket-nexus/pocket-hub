@@ -129,6 +129,15 @@ struct ExamplesTests {
             case "services.restart": _ = try await replay.service(.restart, id: id)
             case "services.logs": #expect(try await !replay.serviceLogs(id: id, tail: p["tail"]?.intValue).isEmpty)
             case "services.runtime": _ = try await replay.bunRuntime(install: p["install"]?.boolValue ?? false)
+            case "applets.list": #expect(try await !replay.sourceApplets().isEmpty)
+            case "applets.install", "applets.update":
+                let stages = Locked<[String]>([])
+                let applet = name == "applets.install"
+                    ? try await replay.installApplet(source: p["source"]?.stringValue ?? "") { progress in stages.mutate { $0.append(progress.stage) } }
+                    : try await replay.updateApplet(p["applet"]?.stringValue ?? "") { progress in stages.mutate { $0.append(progress.stage) } }
+                #expect(applet.builds.allSatisfy { ($0.package == nil) == ($0.error != nil) }, "a package, or the reason there is none")
+                #expect(stages.value == ["fetching", "compiling"])
+            case "applets.remove": try await replay.removeApplet(p["applet"]?.stringValue ?? "")
             case "store.apps":
                 let catalog = try await replay.storeApps(device: p["device"]?.stringValue, refresh: p["refresh"]?.boolValue ?? false)
                 #expect(!catalog.apps.isEmpty && catalog.fetchedAt > 0)
@@ -164,7 +173,8 @@ struct ExamplesTests {
             "devices.list", "devices.get", "devices.forget", "devices.status", "devices.push", "devices.launch",
             "devices.remove", "devices.screenshot", "devices.logs", "devices.installProgram", "setup.discover", "setup.install",
             "setup.card", "pairing.list", "pairing.answer", "pairing.decline", "services.list", "services.install", "services.remove", "services.start", "services.stop",
-            "services.restart", "services.logs", "services.runtime", "store.apps", "store.details", "store.sample", "store.install"]
+            "services.restart", "services.logs", "services.runtime", "applets.list", "applets.install", "applets.update",
+            "applets.remove", "store.apps", "store.details", "store.sample", "store.install"]
         #expect(covered == contract)
     }
 
@@ -211,7 +221,7 @@ struct ExamplesTests {
     /// newest; its absence is reported here rather than passing silently.
     @Test func everyErrorKindOfTheContractHasAnExample() throws {
         let kinds = Set(try Self.section("errors").keys)
-        for kind in ["not_found", "not_linked", "busy", "cancelled", "setup", "invalid", "service", "release", "store", "pairing"] {
+        for kind in ["not_found", "not_linked", "busy", "cancelled", "setup", "invalid", "service", "release", "store", "pairing", "applet"] {
             #expect(kinds.contains(kind), "the examples hold no error \(kind)")
         }
     }

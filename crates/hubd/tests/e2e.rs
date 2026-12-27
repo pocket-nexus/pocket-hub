@@ -113,6 +113,8 @@ async fn the_vertical_slice_through_the_binary() {
         .arg(console.address.port().to_string())
         .arg("--bun")
         .arg(bun())
+        .arg("--toolchain")
+        .arg(fake_toolchain(work.path()))
         .arg("--store-url")
         .arg(&applets.url)
         .arg("--store-key")
@@ -479,6 +481,39 @@ async fn the_vertical_slice_through_the_binary() {
     tab5.send(json!({"cmd": "install", "app": notes.id, "tag": "tab5"})).await;
     let installed = tab5.wait(|v| v["ev"] == "install" && v["tag"] == "tab5").await;
     assert_eq!((installed["ok"].as_bool(), installed["bytes"].as_u64()), (Some(true), Some(notes.bytes)));
+
+    // An applet compiled from source on this computer, for the devices
+    // paired: the Tab5 hears that its offer changed, and installs it.
+    let source = applet_source(work.path(), "com.example.weather", "0.1.0", "tab5-home");
+    let mut compiling = client.start(methods::APPLETS_INSTALL, &AppletInstallParams { source: source.display().to_string(), targets: None }).await.unwrap();
+    let mut said = Vec::new();
+    while let Some(progress) = compiling.progress().await {
+        said.push(serde_json::from_value::<AppletInstallProgress>(progress).unwrap());
+    }
+    assert_eq!(said.last().map(|p| (p.stage.as_str(), p.message.as_str())), Some(("compiling", "Compiling Weather 0.1.0 for tab5-home.")));
+    let weather: Applet = serde_json::from_value(compiling.finish().await.unwrap()).unwrap();
+    let [for_3ds, for_tab5] = weather.builds.as_slice() else { panic!("{weather:?}") };
+    assert_eq!((for_3ds.package.as_deref(), for_3ds.error.as_deref()), (None, Some("3ds-dev does not provide input.touch, which the applet needs")));
+    assert!(for_tab5.package.as_deref().is_some_and(|path| Path::new(path).is_file()) && for_tab5.error.is_none());
+    event(&client, |e| topic(e, "applets.changed")).await;
+    let listed: AppletList = client.call_as(methods::APPLETS_LIST, &json!({})).await.unwrap();
+    assert_eq!(listed.applets, std::slice::from_ref(&weather));
+    tab5.expect("catalog.changed").await;
+    tab5.send(json!({"cmd": "install", "app": weather.id, "tag": "weather"})).await;
+    let installed = tab5.wait(|v| v["ev"] == "install" && v["tag"] == "weather").await;
+    assert_eq!((installed["ok"].as_bool(), installed["computed"].as_str()), (Some(true), for_tab5.hash.as_deref()));
+    applet_source(work.path(), "com.example.weather", "0.2.0", "tab5-home");
+    let updated: Applet = client.call_as(methods::APPLETS_UPDATE, &AppletIdParams { applet: weather.id.clone() }).await.unwrap();
+    assert_eq!((updated.version.as_str(), updated.source.as_str()), ("0.2.0", weather.source.as_str()));
+    // A source no device can run is the error `applet`, and what was there stays.
+    std::fs::remove_file(source.join("tab5-home.pocket")).unwrap();
+    assert_eq!(kind_of(client.call(methods::APPLETS_UPDATE, &AppletIdParams { applet: weather.id.clone() }).await.unwrap_err()), ErrorKind::Applet);
+    assert_eq!(kind_of(client.call(methods::APPLETS_INSTALL, &AppletInstallParams { source: shell.display().to_string(), targets: None }).await.unwrap_err()), ErrorKind::Applet);
+    let listed: AppletList = client.call_as(methods::APPLETS_LIST, &json!({})).await.unwrap();
+    assert_eq!(listed.applets, [updated]);
+    client.call(methods::APPLETS_REMOVE, &AppletIdParams { applet: weather.id.clone() }).await.unwrap();
+    assert_eq!(kind_of(client.call(methods::APPLETS_REMOVE, &AppletIdParams { applet: weather.id.clone() }).await.unwrap_err()), ErrorKind::NotFound);
+
     // Its own program is the launcher's row; Hub knows no release to compare it with.
     tab5.send(json!({"cmd": "apps", "count": 1, "home": "0.3.0"})).await;
     let reported = device_where(&client, &tab5.id, |d| d.apps.is_some()).await;
@@ -594,7 +629,7 @@ impl Machine {
 
     /// The value with `text` applied to every string, and the members whose
     /// numbers differ between runs fixed: times (`since`, `lastSeen`,
-    /// `startedAt`, `fetchedAt`, `at`, and `expires`, a pairing request's 5
+    /// `startedAt`, `fetchedAt`, `installedAt`, `at`, and `expires`, a pairing request's 5
     /// minutes after its `since`), `pid`, and `port` (8628 for a carrier,
     /// 5000, ftpd's, for a console).
     fn value(&self, value: &mut Value) {
@@ -606,7 +641,7 @@ impl Machine {
                 let carrier = map.len() == 2 && map.contains_key("kind") && map.contains_key("port");
                 for (key, member) in map.iter_mut() {
                     match (key.as_str(), member.is_number()) {
-                        ("since" | "lastSeen" | "startedAt" | "fetchedAt" | "at", true) => *member = json!(FIXED_TIME),
+                        ("since" | "lastSeen" | "startedAt" | "fetchedAt" | "installedAt" | "at", true) => *member = json!(FIXED_TIME),
                         ("expires", true) => *member = json!(FIXED_TIME + 300_000),
                         ("pid", true) => *member = json!(4242),
                         ("port", true) => *member = json!(if carrier { 8628 } else { 5000 }),

@@ -78,7 +78,10 @@ pub struct Options {
     /// addresses allowed for those hosts alone (development, tests; link
     /// specification §12.1 `--resolve`).
     pub net_overrides: Vec<pocket_hub_net::ResolveOverride>,
-    /// Where `npm:` and `github:` service packages come from.
+    /// The compiler of applets from source, when it is not the one this Hub
+    /// names (work on Pocket Shell, tests).
+    pub toolchain: Option<PathBuf>,
+    /// Where `npm:` and `github:` packages and sources come from.
     pub package_hosts: pocket_hub_services::Hosts,
     /// The applet store's base URL (`https://applets.pocket.nexus`; a
     /// mirror or a test store).
@@ -108,6 +111,7 @@ impl Options {
             link_state_ping: pocket_hub_core::Timing::default().state_ping,
             service_idle: None,
             net_overrides: Vec::new(),
+            toolchain: None,
             package_hosts: pocket_hub_services::Hosts::default(),
             store_url: pocket_hub_applet_store::DEFAULT_URL.to_owned(),
             store_key: pocket_hub_applet_store::OFFICIAL_KEY.to_owned(),
