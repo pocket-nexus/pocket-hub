@@ -374,7 +374,7 @@ struct Kv {
 
 impl Kv {
     fn start() -> Kv {
-        let folder = tempfile::Builder::new().prefix("phn").tempdir_in("/tmp").unwrap();
+        let folder = tempfile::Builder::new().prefix("ph n").tempdir_in("/tmp").unwrap();
         let listener = tokio::net::UnixListener::bind(folder.path().join("kv")).unwrap();
         tokio::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {

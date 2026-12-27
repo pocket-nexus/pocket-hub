@@ -22,7 +22,7 @@ pub fn system_bun() -> Option<PathBuf> {
 /// A temporary home under /tmp: the socket path in it stays far below the
 /// 104 bytes macOS allows.
 pub fn temp_home() -> tempfile::TempDir {
-    tempfile::Builder::new().prefix("phd").tempdir_in("/tmp").expect("temp home")
+    tempfile::Builder::new().prefix("ph d").tempdir_in("/tmp").expect("temp home")
 }
 
 pub fn fast_timings() -> Timings {

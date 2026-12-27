@@ -42,7 +42,7 @@ fn system_bun() -> PathBuf {
 
 impl Fixture {
     fn new() -> Self {
-        let dir = tempfile::Builder::new().prefix("pha").tempdir_in("/tmp").unwrap();
+        let dir = tempfile::Builder::new().prefix("ph a").tempdir_in("/tmp").unwrap();
         let cli = dir.path().join("shell/cli");
         std::fs::create_dir_all(&cli).unwrap();
         std::fs::write(cli.join("applet.ts"), "").unwrap();
