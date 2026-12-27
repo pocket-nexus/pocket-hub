@@ -1478,6 +1478,7 @@ dependencies = [
 name = "pocket-hub-services"
 version = "0.2.3"
 dependencies = [
+ "base64 0.22.1",
  "bytes",
  "flate2",
  "hex",

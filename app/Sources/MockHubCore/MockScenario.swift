@@ -219,7 +219,7 @@ public struct MockService: Sendable {
 
     public var json: JSONValue {
         [
-            "id": .string(id), "version": .string(version), "state": .string(state),
+            "id": .string(id), "version": .string(version), "http": .null, "resident": .bool(false), "state": .string(state),
             "pid": pid.map { .number(Double($0)) } ?? .null, "since": since.map { .number(Double($0)) } ?? .null,
             "channels": .number(Double(channels)), "lastExit": lastExit, "error": error.map(JSONValue.string) ?? .null,
         ]

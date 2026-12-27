@@ -11,8 +11,8 @@ Pocket Hub stands between physical devices, the
 tools that make applets. A device only has to reach Hub: Hub puts the runtime
 on a new device (a 3DS) or pairs one that carries its own (a Tab5), keeps the
 link to it, carries applets to it, performs the network requests the device
-cannot make itself, and runs the computer side of an applet (its service)
-beside it.
+cannot make itself, and runs services: programs on this computer that applets
+use.
 
 Hub and devices speak **Pocket Link 2**. The specification is PocketJS's
 [`docs/POCKET-LINK.md`](https://github.com/pocket-nexus/pocketjs/blob/main/docs/POCKET-LINK.md),
@@ -34,7 +34,7 @@ silicon; the core is portable Rust.
      Pocket Link 2   |                          |  local service protocol
      (TCP 8628,      |                          |  docs/SERVICE-PROTOCOL.md
       UDP beacons)   v                          v
-                  devices                 one Bun process per applet's service
+                  devices                 one Bun process per service
 ```
 
 **`pocket-hubd` owns every device connection.** The app and the command line
@@ -68,11 +68,17 @@ view and answers every request from the version's sample data
 player lands in pocket-nexus/applets first and this repository moves its
 pin.
 
-**A service is the computer side of one applet**: a Bun process Hub starts when
-a device opens that applet's channel and stops when it is idle. Applet and
-service exchange requests, events and credited byte streams whose content is
-theirs; Hub relays them and reads none of it. Neither learns which carrier the
-device is on.
+**A service is a Bun process Hub runs for applets**, from a package anyone can
+write. An applet reaches it by address (`https://companion.pocket/<name>/…`,
+one service for every applet that asks) or by a channel of its own (requests,
+events and credited byte streams between one applet and the service with its
+id). Hub starts it when it is needed and stops it when it is idle, or keeps it
+running when it is resident; it relays the content and reads none of it.
+Neither side learns which carrier the device is on.
+
+**Hub is a daemon, and the app is optional.** `npx pocket-hub daemon start`
+starts the same core the app does; `crates/hub-cli/src/daemon.rs` has the
+commands about it. `npm/` packs the two programs per platform.
 
 | Path | What it is |
 | --- | --- |
@@ -81,12 +87,14 @@ device is on.
 | `crates/hub-core` | The link endpoint: carriers, beacons, the handshake, a device's request to be paired by the code it shows, requests, streams and credit, runtime operations, the device mutex, applet channels relayed to services; the device families and what each takes (`family.rs`) |
 | `crates/hub-setup` | The first install of a 3DS: finding a console's ftpd, its software and the pairing written onto its storage, software releases |
 | `crates/hub-services` | The Bun runtime (downloaded on demand), service packages, their processes and the service socket |
-| `crates/hub-net` | `net.http`: a device's HTTP requests performed by Hub, with the destination policy |
+| `crates/hub-net` | `net.http`: a device's HTTP requests performed by Hub, with the destination policy, and the ones to a service's address |
 | `crates/hub-applet-store` | The applet store's client (the catalog, verified packages, icons, and an app's details as the store reads them out of its package), and the link's `catalog` and `install` served from it |
 | `crates/hub-api` | The control API's types and client, shared by the two binaries |
 | `crates/hubd` | `pocket-hubd`, the resident core and the control API's server |
 | `crates/hub-cli` | `pocket-hub`, the command line |
 | `sdk/service` | The TypeScript SDK a service is written with; Hub ships it to every service |
+| `services` | The services Hub brings, built into `pocket-hubd` |
+| `npm` | The npm packages: `pocket-hub`, a launcher, and `@pocketjs/hub-<platform>` with the programs |
 | `app` | The macOS app: `PocketHub.xcodeproj` (the app target, sources in `app/PocketHub`) and a Swift package with its libraries, a mock core and the tests |
 | `docs` | The contracts (the control API, the service protocol, the links that open the app), and real examples of every control API message |
 | `site` | [hub.pocket.nexus](https://hub.pocket.nexus), the page that hands a visitor the app: built against the latest release, served by Cloudflare |
@@ -144,6 +152,8 @@ Run all of it before a pull request:
 ```sh
 cargo test --workspace && cargo clippy --workspace --all-targets
 (cd sdk/service && bun test)
+bun test ./services
+bun npm/build.ts && bun test ./npm/test                      # when npm/ or the daemon commands changed
 (cd app && export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer && swift test &&
   xcodebuild -quiet -scheme PocketHub -destination "platform=macOS,arch=$(uname -m)" -derivedDataPath build build)
 (cd site && bun install && bun test && bun run typecheck)     # when site/ changed
@@ -210,7 +220,16 @@ Changes go through a pull request named with
 
 ## Releasing
 
-A release is a tag on `main` and the app built from it, signed with the
+**The npm packages** are built by `.github/workflows/npm.yml`, on a Mac for
+macOS and with cargo-zigbuild for Linux (statically, with musl). A pull request
+that touches them gets the build and the test; a tag `v<version>` also publishes
+`@pocketjs/hub-<platform>` and then `pocket-hub`. npm's Trusted Publishing lets
+the workflow publish, so no token is kept: each package names this repository
+and `npm.yml` in its settings on npmjs.com, which needs a first version
+published by hand (`npm publish npm/dist/<file>.tgz --access public`, the
+platforms first).
+
+**The app.** A release is a tag on `main` and the app built from it, signed with the
 Developer ID of TypeSafe Limited and notarized by Apple. Pushing the tag is
 enough: `.github/workflows/release.yml` builds it with `app/scripts/package.sh`
 and attaches the disk image, the zip and the appcast to a **draft** release

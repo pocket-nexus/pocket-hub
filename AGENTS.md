@@ -2,7 +2,8 @@
 
 Pocket Hub is the computer side of Pocket Link 2: a resident core
 (`pocket-hubd`), a command line and a macOS app that are its clients, and the
-services it runs for applets. `docs/CONTRIBUTING.md` has the layout.
+services it runs for applets. `npx pocket-hub daemon start` is the whole of an
+install: nothing may need the app. `docs/CONTRIBUTING.md` has the layout.
 
 ## What decides a question
 
@@ -51,6 +52,7 @@ touch its folders on a machine (`~/Library/Application Support/Pocket Hub`,
 ```sh
 cargo test --workspace && cargo clippy --workspace --all-targets
 (cd sdk/service && bun test)
+bun test ./services
 (cd app && export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer && swift test &&
   xcodebuild -quiet -scheme PocketHub -destination "platform=macOS,arch=$(uname -m)" -derivedDataPath build build)
 ```

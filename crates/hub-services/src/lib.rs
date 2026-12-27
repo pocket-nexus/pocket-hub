@@ -26,6 +26,7 @@ mod logs;
 mod manifest;
 mod registry;
 mod runtime;
+mod source;
 mod supervisor;
 mod util;
 mod wire;
@@ -36,6 +37,7 @@ pub use logs::{LogLine, LogStream};
 pub use manifest::{Manifest, ManifestError, MANIFEST_FILE};
 pub use registry::{DependencyInstall, InstallError, InstallReport, InstalledService, Registry, SDK_LINK, link_sdk};
 pub use runtime::{BunRuntime, Progress, RuntimeError, BUN_VERSION};
+pub use source::{Fetched, Hosts, Source, SourceError};
 pub use supervisor::{
     ChannelOffer, ServiceEvent, ServiceState, ServiceStatus, ExitInfo, HttpLease, OpenError, StartError, Supervisor, SupervisorError,
 };

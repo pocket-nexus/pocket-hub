@@ -485,8 +485,10 @@ pub struct ServiceList {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ServicePathParams {
-    pub path: String,
+pub struct ServiceInstallParams {
+    /// A folder or a `.tar.gz` by its absolute path, `npm:<name>[@<version>]`,
+    /// `github:<owner>/<repo>[/<folder>][#<ref>]`, or `https://….tar.gz`.
+    pub source: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

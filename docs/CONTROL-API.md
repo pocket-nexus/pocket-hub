@@ -164,8 +164,10 @@ is the same object in a Device's `busy` and in the error `busy`.
 
 | Field | Type | Content |
 | --- | --- | --- |
-| `id` | string | the applet id it serves |
+| `id` | string | |
 | `version` | string | |
+| `http` | string or null | the name in its address, `https://companion.pocket/<http>/` (`SERVICE-PROTOCOL.md` §6) |
+| `resident` | boolean | it runs as long as Hub does |
 | `state` | string | `stopped`, `starting`, `running`, `stopping`, `failed` |
 | `pid` | integer or null | |
 | `since` | integer or null | when it entered this state |
@@ -186,7 +188,7 @@ is the same object in a Device's `busy` and in the error `busy`.
 | `bytes` | integer | the package's size |
 | `icon` | string or null | absolute path of the applet's icon (a PNG) in Hub's cache; null until Hub has fetched it |
 | `cached` | boolean | Hub holds the verified package. A device's own store page lists an applet only once this is true |
-| `services`, `hosts` | array | what the applet declares it reaches: the `companion.pocket` services of the link specification (§11), which are not Hub's services, and hosts |
+| `services`, `hosts` | array | what the applet declares it reaches: the `http` names of services, and hosts |
 | `installed` | object or null | only in an answer for a device (absent without `device`): `{version, hash}` of the copy that device holds, null when it holds none |
 | `update` | boolean | only in an answer for a device: the store's version orders above the version the device holds (`major.minor.patch`). An equal version is no update whatever its hash |
 
@@ -324,11 +326,23 @@ waits: with none `"*"` is `not_found`, with several it is `invalid`.
 | Method | Params | Result |
 | --- | --- | --- |
 | `services.list` | | `{services: [Service]}` |
-| `services.install` | `{path}` (a folder or a `.tar.gz`) | `Service`. Progress: `{stage, message}`; `stage` is `runtime` while Hub downloads Bun for it, then `installing` |
+| `services.install` | `{source}`, below | `Service`. Progress: `{stage, message}`; `stage` is `runtime` while Hub downloads Bun for it, `fetching` while it downloads the package, then `installing` |
 | `services.remove` | `{id, purge?}` | `{}`. The service's data folder stays unless `purge` is true |
 | `services.start`, `services.stop`, `services.restart` | `{id}` | `Service` |
 | `services.logs` | `{id, tail?}` | `{lines: [{at, stream, text}]}`; `tail` defaults to 200 |
 | `services.runtime` | `{install?}` | `{version, installed, path}`: the Bun that Hub runs services on. With `install: true` Hub downloads Bun now. Progress: `{done, total}` |
+
+`source` is one of:
+
+| `source` | The package |
+| --- | --- |
+| an absolute path | a folder or a `.tar.gz` on this computer |
+| `npm:<name>[@<version>]` | from registry.npmjs.org; `<version>` is a version or a tag, `latest` without one. Hub checks the archive's SHA-512 against the registry's |
+| `github:<owner>/<repo>[/<folder>][#<ref>]` | a repository or one of its folders at a tag, a branch or a commit; its default branch without one |
+| `https://….tar.gz`, `https://….tgz` | |
+
+**The package's code runs as the owner.** A client says so where it offers an
+install.
 
 ### Store
 

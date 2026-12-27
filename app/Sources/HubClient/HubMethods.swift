@@ -179,9 +179,10 @@ extension HubCalling {
         try await call("services.list")["services"].orThrow("services").decoded()
     }
 
-    /// Installs a service from a folder or a `.tar.gz`.
-    public func installService(path: String, progress: (@Sendable (ServiceInstallProgress) -> Void)? = nil) async throws -> Service {
-        try await call("services.install", params: ["path": .string(path)], progress: typed(progress)).decoded()
+    /// Installs a service from a folder or a `.tar.gz` by its path, or from
+    /// `npm:…`, `github:…` or an `https` address.
+    public func installService(source: String, progress: (@Sendable (ServiceInstallProgress) -> Void)? = nil) async throws -> Service {
+        try await call("services.install", params: ["source": .string(source)], progress: typed(progress)).decoded()
     }
 
     /// Removes a service; its data folder stays unless `purge`.

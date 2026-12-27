@@ -10,7 +10,7 @@ use pocket_hub_api::types::*;
 use pocket_hub_api::{ErrorKind, RpcError, methods};
 use pocket_hub_applet_store::{StoreError, is_update};
 use pocket_hub_core::{DeviceHandle, LaunchTarget, OpError, Operation, family};
-use pocket_hub_services::{InstallError, StartError};
+use pocket_hub_services::{InstallError, Source, SourceError, StartError};
 use pocket_hub_setup::{DeviceFamily, DiscoverOptions, FTPD_PORT, InstallOptions, InstallTarget, InstalledProgram, InstalledPrograms, ReleaseError, ReleaseFetcher, ShellSource};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -809,14 +809,16 @@ async fn ensure_bun(core: &Core, mut each: impl FnMut(pocket_hub_services::Progr
     runtime.ensure_with(&mut each).await.map_err(|error| internal(map::sentence(&format!("Bun could not be installed: {error}"))))
 }
 
-async fn service_install(core: &Core, p: ServicePathParams, progress: &Progress<'_>) -> Result<Value, RpcError> {
-    let path = absolute(&p.path)?;
-    if !path.exists() {
+async fn service_install(core: &Core, p: ServiceInstallParams, progress: &Progress<'_>) -> Result<Value, RpcError> {
+    let from: Source = p.source.parse().map_err(|error: SourceError| invalid(map::sentence(&error.to_string())))?;
+    if let Source::Path(path) = &from
+        && !path.exists()
+    {
         return Err(RpcError::op(ErrorKind::NotFound, format!("There is nothing at {}.", path.display())));
     }
     // A service runs on Bun: the first install downloads it.
     let mut shown = None;
-    let source = path.display().to_string();
+    let source = from.to_string();
     ensure_bun(core, |step| {
         let message = match step.total {
             Some(total) if total > 0 => format!("Downloading Bun: {}%.", step.done * 100 / total),
@@ -829,12 +831,16 @@ async fn service_install(core: &Core, p: ServicePathParams, progress: &Progress<
     })
     .await
     .map_err(|error| RpcError::op(ErrorKind::Service, error.message))?;
-    progress.send(ServiceInstallProgress { stage: "installing".into(), message: format!("Installing the service package {}.", path.display()) });
+    if from.is_remote() {
+        progress.send(ServiceInstallProgress { stage: "fetching".into(), message: format!("Fetching the service package {source}.") });
+    }
+    let package = from.fetch(&core.home, &core.options.package_hosts).await.map_err(|error| RpcError::op(ErrorKind::Service, map::sentence(&format!("The service package {source} could not be fetched: {error}"))))?;
+    progress.send(ServiceInstallProgress { stage: "installing".into(), message: format!("Installing the service package {source}.") });
     // A package that is not one is an unusable argument; a package that
     // could not be installed (its dependencies, the disk) is the service's.
-    let report = core.supervisor.install(&path).await.map_err(|error| match error {
-        InstallError::Source(_) | InstallError::Archive(_) | InstallError::Manifest(_) => invalid(map::sentence(&error.to_string())),
-        other => RpcError::op(ErrorKind::Service, map::sentence(&format!("{source} could not be installed: {other}"))),
+    let report = core.supervisor.install(package.path()).await.map_err(|error| match error {
+        InstallError::Source(_) | InstallError::Archive(_) | InstallError::Manifest(_) | InstallError::HttpNameTaken(..) => invalid(map::sentence(&format!("The service package {source} cannot be installed: {error}"))),
+        other => RpcError::op(ErrorKind::Service, map::sentence(&format!("The service package {source} could not be installed: {other}"))),
     })?;
     service_now(core, &report.service.id)
 }

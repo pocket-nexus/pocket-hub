@@ -98,12 +98,12 @@ struct Stop<'a>(&'a Path);
 
 impl Drop for Stop<'_> {
     fn drop(&mut self) {
-        let _ = command(self.0, &["--no-start", "shutdown"]).output();
+        let _ = command(self.0, &["daemon", "stop"]).output();
     }
 }
 
 fn shutdown(home: &Path) {
-    let done = run(home, &["shutdown"]);
+    let done = run(home, &["daemon", "stop"]);
     assert_eq!(done.status, 0, "{}", done.stderr);
 }
 
@@ -133,7 +133,7 @@ fn starting_the_core_and_reaching_none() {
 
     shutdown(home.path());
     assert!(!home.path().join("hubd.sock").exists());
-    assert_eq!(run(home.path(), &["shutdown"]).status, 3, "shutdown starts no core");
+    assert_eq!(run(home.path(), &["daemon", "stop"]).status, 3, "a stop starts no core");
     assert_eq!(run(home.path(), &["--no-start", "status"]).status, 3);
 }
 
@@ -267,7 +267,9 @@ fn devices_setup_and_services_in_both_modes() {
     let mut note = String::new();
     BufReader::new(watch.stderr.take().unwrap()).read_line(&mut note).unwrap();
     assert!(note.starts_with("Watching the core's events"), "{note}");
-    assert_eq!(run(home.path(), &["services"]).stdout.trim(), "No service is installed.");
+    // The one service Hub brings.
+    let brought = run(home.path(), &["services"]).stdout;
+    assert!(brought.lines().count() == 2 && brought.contains("dev.pocket-nexus.hub.store") && brought.contains(" store "), "{brought}");
     let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk/service/examples/link-channel");
     let installed = run(home.path(), &["service", "install", package.to_str().unwrap()]);
     assert_eq!(installed.stdout.trim(), "Installed dev.pocket-nexus.link-channel 0.1.0.", "{}", installed.stderr);
@@ -277,7 +279,8 @@ fn devices_setup_and_services_in_both_modes() {
     let _ = watch.kill();
     let _ = watch.wait();
     let services = run(home.path(), &["--json", "services"]).json();
-    assert_eq!(services["services"][0]["state"], "stopped");
+    let channel = services["services"].as_array().unwrap().iter().find(|service| service["id"] == "dev.pocket-nexus.link-channel").unwrap();
+    assert_eq!(channel["state"], "stopped");
     let started = run(home.path(), &["service", "start", "dev.pocket-nexus.link-channel"]);
     assert!(started.stdout.contains("running"), "{}", started.stdout);
     let logs = run(home.path(), &["--json", "service", "logs", "dev.pocket-nexus.link-channel"]).json();
@@ -663,4 +666,91 @@ fn a_started_core_holds_no_descriptor_of_its_client() {
     assert!(!open.contains("leak-marker"), "the core holds its client's descriptor: {open}");
     drop(file);
     shutdown(home.path());
+}
+
+/// `daemon`: one core for a home, started once, replaced by `restart`, its log
+/// readable whether it runs or not.
+#[test]
+fn the_daemon_starts_restarts_and_stops() {
+    let home = home();
+    let _stop = Stop(home.path());
+    assert_eq!(run(home.path(), &["daemon", "status"]).status, 3, "status starts no core");
+    assert_eq!(run(home.path(), &["daemon", "logs"]).status, 1);
+
+    let started = run(home.path(), &["daemon", "start"]);
+    assert_eq!(started.status, 0, "{}", started.stderr);
+    assert!(started.stdout.starts_with("Pocket Hub started.\nPocket Hub \"Studio Mac\"") && started.stdout.contains("At login: does not start") && started.stdout.contains("pocket-hub pair"), "{}", started.stdout);
+    let first = run(home.path(), &["--json", "daemon", "status"]).json();
+    assert_eq!((first["atLogin"].as_bool(), first["status"]["name"].as_str()), (Some(false), Some("Studio Mac")), "{first}");
+    let again = run(home.path(), &["--json", "daemon", "start"]).json();
+    assert_eq!((again["started"].as_bool(), &again["status"]["startedAt"]), (Some(false), &first["status"]["startedAt"]));
+    let restarted = run(home.path(), &["--json", "daemon", "restart"]).json();
+    assert_eq!(restarted["started"], true);
+    assert_ne!(restarted["status"]["startedAt"], first["status"]["startedAt"]);
+
+    assert_eq!(run(home.path(), &["daemon", "stop"]).stdout.trim(), "Pocket Hub stopped.");
+    assert_eq!(run(home.path(), &["daemon", "stop"]).status, 3);
+    let logs = run(home.path(), &["daemon", "logs", "--tail", "3"]);
+    assert_eq!((logs.status, logs.stdout.lines().count()), (0, 3), "{}", logs.stdout);
+}
+
+/// npm's folder is no place to run a daemon from: its programs are copied into
+/// the home, and that copy is what runs and what starts at login. The login
+/// entry goes to a folder of the test and to a stand-in for the system's
+/// program, which writes down how it is called.
+#[test]
+fn a_core_from_npm_is_kept_in_the_home_and_starts_at_login() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = home();
+    let _stop = Stop(home.path());
+    let npm = home.path().join("npx/node_modules/pocket-hub-any/bin");
+    let system = home.path().join("system");
+    std::fs::create_dir_all(&npm).unwrap();
+    std::fs::create_dir_all(&system).unwrap();
+    for program in [Path::new(CLI), &hubd()] {
+        std::fs::copy(program, npm.join(program.file_name().unwrap())).unwrap();
+    }
+    let calls = home.path().join("calls");
+    for name in ["launchctl", "systemctl"] {
+        // `launchctl print` fails: nothing is loaded.
+        std::fs::write(system.join(name), format!("#!/bin/sh\necho \"$@\" >> '{}'\n[ \"$1\" != print ]\n", calls.display())).unwrap();
+        std::fs::set_permissions(system.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = format!("{}:{}", system.display(), std::env::var("PATH").unwrap());
+    let npx = |args: &[&str]| {
+        let mut run = command(home.path(), args);
+        let environment: Vec<_> = run.get_envs().map(|(name, value)| (name.to_owned(), value.map(ToOwned::to_owned))).collect();
+        let mut from_npm = Command::new(npm.join("pocket-hub"));
+        from_npm.args(args).current_dir(home.path()).env("HOME", home.path()).env("PATH", &path).env_remove("XDG_CONFIG_HOME");
+        for (name, value) in environment {
+            match value {
+                Some(value) => from_npm.env(name, value),
+                None => from_npm.env_remove(name),
+            };
+        }
+        run = from_npm;
+        let Output { status, stdout, stderr } = run.output().unwrap();
+        Run { status: status.code().unwrap_or(-1), stdout: String::from_utf8_lossy(&stdout).into_owned(), stderr: String::from_utf8_lossy(&stderr).into_owned() }
+    };
+
+    let started = npx(&["daemon", "start"]);
+    assert_eq!(started.status, 0, "{}", started.stderr);
+    let kept = home.path().join("bin/pocket-hubd");
+    assert_eq!(std::fs::read(&kept).unwrap(), std::fs::read(hubd()).unwrap());
+
+    let enabled = npx(&["daemon", "enable"]);
+    assert_eq!(enabled.status, 0, "{}", enabled.stderr);
+    assert!(enabled.stdout.contains("At login: starts"), "{}", enabled.stdout);
+    let folder = home.path().join(if cfg!(target_os = "macos") { "Library/LaunchAgents" } else { ".config/systemd/user" });
+    let entry = std::fs::read_dir(&folder).unwrap().next().unwrap().unwrap().path();
+    let text = std::fs::read_to_string(&entry).unwrap();
+    assert!(text.contains(kept.to_str().unwrap()) && text.contains("POCKET_HUB_LINK_PORT") && text.contains(&path), "{text}");
+    let called = std::fs::read_to_string(&calls).unwrap();
+    assert!(called.contains(if cfg!(target_os = "macos") { "bootstrap gui/" } else { "--user enable --now nexus.pocket.hub.daemon" }), "{called}");
+
+    let stopped = npx(&["daemon", "stop"]);
+    assert!(stopped.stdout.contains("starts again at the next login"), "{}", stopped.stdout);
+    assert_eq!(npx(&["daemon", "disable"]).stdout.trim(), "Pocket Hub no longer starts at login.");
+    assert!(!entry.exists());
+    assert_eq!(npx(&["daemon", "disable"]).stdout.trim(), "Pocket Hub does not start at login.");
 }

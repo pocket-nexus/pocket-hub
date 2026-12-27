@@ -1,9 +1,9 @@
 # @pocketjs/service
 
-The computer side of a Pocket applet. An applet runs on a handheld; its
-**service** is a Bun program that Pocket Hub starts when the applet opens its
-channel and stops when it is idle. The two exchange requests with replies,
-events, cancellation and credited byte streams; the messages are yours, Hub
+A **service** is a Bun program that Pocket Hub runs on a computer for the
+applets of its devices. It answers HTTP at `https://companion.pocket/<name>/`
+for any applet, or holds a channel with one applet: requests with replies,
+events, cancellation and credited byte streams. The messages are yours, Hub
 routes them and reads none of their content. The service never learns whether
 the device is on Wi-Fi, USB, UART or Bluetooth.
 
@@ -14,7 +14,45 @@ mirror the PocketJS reference service API (`tools/pocket-link/v2/peer.ts`,
 and its `LinkError` as `ServiceError`, so a service written for the reference
 Hub ports by changing its imports, those names and adding the `serve` line.
 
-## A minimal service
+## A service with an address
+
+```ts
+// service.ts
+import { type ServiceFactory, serve } from "@pocketjs/service";
+
+const service: ServiceFactory = ({ log, data }) => ({
+  async fetch(request, { applet, device }) {
+    const { pathname } = new URL(request.url);
+    log(`${applet} on ${device} asks for ${pathname}`);
+    if (pathname === "/today") return Response.json({ celsius: 21 });
+    return new Response(null, { status: 404 });
+  },
+});
+
+export default service;
+if (import.meta.main) await serve(service);
+```
+
+```json
+// pocket.service.json
+{ "service": 1, "id": "com.example.weather", "version": "1.0.0", "entry": "service.ts", "http": "weather" }
+```
+
+An applet on any device reads `https://companion.pocket/weather/today` with its
+ordinary `fetch`. `applet` and `device` are Hub's word for who asks. A request
+may stay open for up to 150 s before the first byte of its answer.
+
+**`"resident": true` keeps the process running as long as Hub does**, for a
+service that follows something (a sync, a watch) between requests. Without it
+Hub starts the service at a request and stops it after `idleSeconds` (default
+30) without one.
+
+Try it with `pocket-hub service install <folder>`. To give it to others,
+publish the folder to npm (list `bun.lock` in `files` when it has
+dependencies) or push it to GitHub: `pocket-hub service install npm:<name>` and
+`github:<owner>/<repo>/<folder>` take it from there.
+
+## A service with channels
 
 ```ts
 // service.ts
@@ -42,9 +80,8 @@ if (import.meta.main) await serve(service);
 { "service": 1, "id": "com.example.my-applet", "version": "1.0.0", "entry": "service.ts" }
 ```
 
-`id` is the applet's manifest id; a service serves that applet only. The
-optional `idleSeconds` (default 30) is how long Hub keeps the process with no
-channel open.
+`id` is the applet's manifest id: the channels a service gets are that applet's
+only. A service can have an address and channels both.
 
 ## Package layout
 
@@ -55,7 +92,8 @@ package.json, bun.lock optional; Hub runs `bun install --frozen-lockfile` when b
 ```
 
 Hub runs `bun run <entry>` in the package folder with
-`POCKET_SERVICE_SOCKET`, `_TOKEN`, `_ID` and `_DATA`. Standard output and
+`POCKET_SERVICE_SOCKET`, `_TOKEN`, `_ID`, `_DATA` and, with an address,
+`_HTTP`. Standard output and
 error are the service's log, line by line. `context.data` is a folder for the
 service's own files, kept across upgrades.
 
@@ -73,9 +111,11 @@ type ServiceFactory = (context: ServiceContext) => Service | Promise<Service>
 interface ServiceContext { app: string; data: string; log(line: string): void }
 interface Service {
   ready?: Promise<void>;                                              // hello waits for it
-  attach(channel: AppletChannel, info: ServiceInfo): void | Promise<void>;
+  fetch?(request: Request, from: Requester): Response | Promise<Response>;   // with "http" in the manifest
+  attach?(channel: AppletChannel, info: ServiceInfo): void | Promise<void>;
   stop?(): void | Promise<void>;                                      // service.stop, or the lease ended
 }
+interface Requester { applet: string; device: string }
 interface ServiceInfo { device; deviceName; model; target; app; hash: string; generation: number }
 
 class AppletChannel {

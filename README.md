@@ -9,11 +9,55 @@ Tab5 with a code it shows, and Pocket Hub serves the store on the Tab5 and
 opens and deletes its applets.
 
 While a device is connected, Pocket Hub also does what the device cannot do by
-itself: it makes the network requests its applets ask for, and runs the part of
-an applet that lives on the Mac (its *service*).
+itself: it makes the network requests its applets ask for, and runs *services*,
+the programs on this computer that applets use.
+
+Pocket Hub is a daemon. One command starts it on a Mac or on Linux, with
+nothing to install first but [Node.js](https://nodejs.org):
+
+```sh
+npx pocket-hub daemon start
+```
+
+[The daemon](#the-daemon) has the rest. On a Mac there is also an app with a
+window, for the same daemon; the pages after that are about it.
 
 The supported devices are the **Nintendo 3DS** and the **M5Stack Tab5**, over
 Wi-Fi.
+
+## The daemon
+
+```sh
+npx pocket-hub daemon start     # start it in the background
+npx pocket-hub daemon enable    # and at every login (launchd, or systemd's user instance)
+npx pocket-hub daemon status
+npx pocket-hub daemon logs -f
+npx pocket-hub daemon restart   # after an update: the version of this command takes over
+npx pocket-hub daemon stop
+```
+
+A Tab5 pairs with a code it shows: open **Settings › Mac › Pair a Computer…**
+on it, choose this computer, then
+
+```sh
+npx pocket-hub pair                 # the devices that ask
+npx pocket-hub pair --code 314159   # the code the Tab5 shows
+```
+
+**A service** is a package of its own, and one service can serve any number of
+applets. Hub starts it when an applet needs it, or keeps it running when the
+service says so:
+
+```sh
+npx pocket-hub service install npm:@someone/weather
+npx pocket-hub service install github:someone/pocket-weather/service#v2
+npx pocket-hub service install ./weather
+npx pocket-hub services
+npx pocket-hub service logs com.example.weather -f
+```
+
+**A service's code runs as you, with your files and your network.** Install the
+ones you trust. [sdk/service](sdk/service/README.md) has how to write one.
 
 ## What you need
 
@@ -125,16 +169,16 @@ only shows the applet; installing is always your click in Pocket Hub.
   A Tab5's page has Applets and Details alone: it takes no screenshot, sends
   no log, and its software is updated by flashing it over USB, not by Pocket
   Hub.
-- **Advanced › Services**: the parts of applets that run on this Mac. A service
-  starts when its applet needs it and stops when it is idle. Pocket Hub
+- **Advanced › Services**: the programs applets use on this Mac. A service
+  starts when an applet needs it and stops when it is idle, unless it is one
+  that keeps running. Pocket Hub
   downloads the runtime services need ([Bun](https://bun.sh)) the first time.
 - **Settings**: this Mac's name as your devices show it, the app's language
   (English or Simplified Chinese), opening at login, and updates.
 
 ## Command line
 
-The app carries `pocket-hub`, a command line that drives the same Pocket Hub as
-the window:
+The app carries `pocket-hub`, the same command line `npx pocket-hub` runs:
 
 ```sh
 alias pocket-hub="'/Applications/Pocket Hub.app/Contents/Helpers/pocket-hub'"

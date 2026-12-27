@@ -354,10 +354,11 @@ pub fn services(services: &[Service]) -> String {
                 (ServiceState::Failed, Some(error)) => format!("failed: {error}"),
                 (state, _) => serde_json::to_value(state).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default(),
             };
-            vec![d.id.clone(), d.version.clone(), state, d.pid.map(|p| p.to_string()).unwrap_or_else(|| "-".into()), d.channels.to_string()]
+            let state = if d.resident { format!("{state}, resident") } else { state };
+            vec![d.id.clone(), d.version.clone(), d.http.clone().unwrap_or_else(|| "-".into()), d.pid.map(|p| p.to_string()).unwrap_or_else(|| "-".into()), d.channels.to_string(), state]
         })
         .collect();
-    table(&["ID", "VERSION", "STATE", "PID", "CHANNELS"], rows)
+    table(&["ID", "VERSION", "ADDRESS", "PID", "CHANNELS", "STATE"], rows)
 }
 
 /// A free-form object (a device's runtime status) as `key: value` lines.

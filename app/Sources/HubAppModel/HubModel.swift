@@ -376,7 +376,7 @@ public final class HubModel {
     public func installService(from source: URL) async throws {
         serviceInstall = ServiceInstallActivity(source: source.lastPathComponent, stage: "")
         defer { serviceInstall = nil }
-        let service = try await client.installService(path: source.path(percentEncoded: false)) { [weak self] progress in
+        let service = try await client.installService(source: source.path(percentEncoded: false)) { [weak self] progress in
             Task { @MainActor in
                 guard let self, self.serviceInstall != nil else { return }
                 self.serviceInstall?.stage = progress.stage

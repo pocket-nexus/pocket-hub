@@ -672,7 +672,7 @@ public actor MockHubCore {
         case "services.list":
             return ["services": .array(scenario.services.map(\.json))]
         case "services.install":
-            guard let path = params["path"]?.stringValue else { throw MockError.invalidParams("path") }
+            guard let path = params["source"]?.stringValue else { throw MockError.invalidParams("source") }
             var isFolder: ObjCBool = false
             guard FileManager.default.fileExists(atPath: path, isDirectory: &isFolder),
                   isFolder.boolValue || path.hasSuffix(".tar.gz")

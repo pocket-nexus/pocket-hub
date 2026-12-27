@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 pocket-link.workspace = true
+base64.workspace = true
 bytes.workspace = true
 hex.workspace = true
 rand.workspace = true

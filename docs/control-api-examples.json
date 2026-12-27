@@ -608,7 +608,7 @@
         "id": 39,
         "method": "services.install",
         "params": {
-          "path": "/path/to/pocket-hub/sdk/service/examples/link-channel"
+          "source": "/path/to/pocket-hub/sdk/service/examples/link-channel"
         }
       },
       "response": {

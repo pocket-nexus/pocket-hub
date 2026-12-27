@@ -121,8 +121,8 @@ struct ExamplesTests {
             case "services.list": _ = try await replay.services()
             case "services.install":
                 let stages = Locked<[String]>([])
-                _ = try await replay.installService(path: path) { progress in stages.mutate { $0.append(progress.stage) } }
-                #expect(stages.value.allSatisfy { ["runtime", "installing"].contains($0) })
+                _ = try await replay.installService(source: p["source"]?.stringValue ?? "") { progress in stages.mutate { $0.append(progress.stage) } }
+                #expect(stages.value.allSatisfy { ["runtime", "fetching", "installing"].contains($0) })
             case "services.remove": try await replay.removeService(id: id, purge: p["purge"]?.boolValue ?? false)
             case "services.start": _ = try await replay.service(.start, id: id)
             case "services.stop": _ = try await replay.service(.stop, id: id)

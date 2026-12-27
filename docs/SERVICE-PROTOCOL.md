@@ -1,11 +1,20 @@
 # Services and the local service protocol
 
-A **service** is the computer side of one applet (PocketJS `docs/POCKET-LINK.md`
-§7.7): a Bun process that Pocket Hub starts when a device opens that applet's
-channel and stops when it is idle. An applet and its service agree on their own
-messages; Hub routes them and reads none of their content. A service gets no
-device operation (no push, no screenshot, no file access): it sees the channels
-of its own applet and nothing else.
+A **service** is a Bun process that Pocket Hub runs on this computer for the
+applets of its devices. An applet reaches one in two ways, and a service offers
+either or both:
+
+- **By address** (§6): `https://companion.pocket/<name>/…`, over the applet's
+  ordinary `net.http`. One service answers every applet that asks: a document
+  store, a sign-in, a mirror of an account.
+- **By channel** (§5; PocketJS `docs/POCKET-LINK.md` §7.7): requests, events and
+  credited byte streams in both directions with the one applet whose id the
+  service has.
+
+Hub starts a service when an applet first needs it and stops it when it is idle;
+a **resident** service runs as long as Hub does. An applet and a service agree
+on their own messages; Hub routes them and reads none of their content. A
+service gets no device operation (no push, no screenshot, no file access).
 
 A service never learns which carrier a device is on. Wi-Fi, USB, UART and
 Bluetooth all end in the same channel connection described here.
@@ -46,13 +55,23 @@ when the package has a lockfile.
 | Field | Type | Content |
 | --- | --- | --- |
 | `service` | integer | the manifest version, **1** |
-| `id` | string | the applet's manifest id (at most 128 bytes of `[A-Za-z0-9._-]`, not `.` or `..`); a service serves exactly this applet |
+| `id` | string | at most 128 bytes of `[A-Za-z0-9._-]`, not `.` or `..`. A service with channels has its applet's manifest id: it gets the channels of exactly this applet |
 | `version` | string | the service's version (SemVer) |
 | `entry` | string | the file Bun runs, relative to the package root, inside it |
-| `idleSeconds` | integer? | how long the process stays up with no channel open, 1 to 86,400; default **30** |
+| `http` | string? | the name in the service's address (§6), 1 to 32 bytes of `[a-z0-9-]`, not starting with `-` and not `hub`. Two installed services cannot have one name: the second install is refused |
+| `resident` | boolean? | the process runs as long as Hub does; default false |
+| `idleSeconds` | integer? | how long the process stays up with no channel and no request open, 1 to 86,400; default **30**. Refused beside `resident: true`, which has no idle time |
 
 **A manifest with a field this table does not name is refused**, so a package
 written for a later manifest version is not half understood.
+
+**A package comes from this computer, npm, GitHub or an `https` address**
+(`CONTROL-API.md`, `services.install`). One from npm is checked against the
+SHA-512 the registry states. Its code runs as the owner, with the owner's files
+and network, and Hub restricts neither.
+
+**Hub brings services of its own** (`services/` in this repository) and installs
+them at its start: `store`, JSON documents each applet keeps on this computer.
 
 **Hub provides the SDK.** A service imports `@pocketjs/service` and declares no
 dependency for it: when a package's `node_modules` holds no `@pocketjs/service`
@@ -65,7 +84,8 @@ version in use named by `<home>/services/<id>/current.json`, and each service's
 own files in `<home>/service-data/<id>/` (mode 0700), which survives upgrades.
 **An install over a running service** stops the process at once when it has no
 channel; with channels open it keeps serving them on the old version, and the
-new one applies at its next start.
+new one applies at its next start. A resident service moves to the new version
+at once.
 
 ## 2. The process
 
@@ -78,26 +98,30 @@ The process gets these variables:
 | --- | --- |
 | `POCKET_SERVICE_SOCKET` | path of Hub's service socket (a Unix domain socket) |
 | `POCKET_SERVICE_TOKEN` | 32 lowercase hex digits, made for this process start |
-| `POCKET_SERVICE_ID` | the applet id |
+| `POCKET_SERVICE_ID` | the service's id |
 | `POCKET_SERVICE_DATA` | the service's data folder; `service.ready` repeats it (§4) |
+| `POCKET_SERVICE_HTTP` | with `http` in the manifest: the path of the Unix socket the service answers HTTP on (§6) |
 
 **Exit codes.** A service exits with 0 after `service.stop` and when its control
 connection closes, and with another code when it could not start or was
 refused.
 
-**The rest of the environment is not Hub's own.** Beside the four, the process
+**The rest of the environment is not Hub's own.** Beside these, the process
 gets `PATH` (Bun's folder first), `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`,
 `TZ`, `LANG`, `LANGUAGE`, `LC_*`, the proxy variables in either case, and
 `SSL_CERT_FILE`, `SSL_CERT_DIR` and `NODE_EXTRA_CA_CERTS`.
 
 The process's standard output and error are its log: Hub captures both, line by
 line. **A service that exits is not restarted in a loop**: the next `channel.open`
-starts it again, and a device that was refused `busy` retries after 2 s doubling
+or request to its address starts it again, a resident one Hub starts again by
+itself after the hold below, and a device that was refused `busy` retries after 2 s doubling
 to 60 s (§7.1 of the link specification). **A process that ends without Hub
 asking, before `service.ready` or within 10 s of its start, is a failed start**:
 Hub holds further starts off for 2 s, doubling to 60 s, and answers an open
 inside the hold with `busy` at once, without a spawn. An install of the package
-or its owner's own start clears the hold.
+or its owner's own start clears the hold. **A service its owner stopped stays
+stopped**, resident or not, until the owner starts it, an applet needs it, or
+Hub starts again.
 
 ## 3. Frames
 
@@ -158,8 +182,8 @@ service                                           Hub
   at its idle time like any other.
 - **The service sends nothing on the control connection after its hello.** Hub
   ignores a valid frame there, and a malformed one ends the lease.
-- **Hub sends `service.stop` when the process has had no channel for
-  `idleSeconds`**, or when its owner stops it. A process still running 5 s
+- **Hub sends `service.stop` when the process has had no channel and no request
+  for `idleSeconds`** (never, when it is resident), or when its owner stops it. A process still running 5 s
   later gets `SIGTERM`, and `SIGKILL` 5 s after that.
 - **A stop with channels open** (the owner's, an upgrade, Hub quitting) sends
   each of them `channel.close` `stop` (§5) at the same moment as `service.stop`.
@@ -270,3 +294,31 @@ socket after it. From Hub the reason is the device's (`exit`, `reset`,
 broken). **Hub sends one close notice per channel, never two, and nothing of the
 channel after it.** A service that closes a channel sends `channel.close` with
 any reason, or closes the socket; the device is told `daemon` either way.
+
+## 6. HTTP by address
+
+A device's `net.http` request to `https://companion.pocket/<name>/<path>?<query>`
+does not leave this computer: Hub sends it to the service whose manifest has
+`"http": "<name>"`, and starts the service when it does not run.
+
+- **The service listens on the Unix socket `POCKET_SERVICE_HTTP` names before it
+  sends `service.hello`**, and speaks HTTP/1.1 on it. The path is new at every
+  start. Hub removes the file when the process has ended.
+- **The service sees the path after its name**: `/lody/sync?rev=3` arrives as
+  `/sync?rev=3`. Method, headers and body are the applet's.
+- **Hub says who asks.** `pocket-applet` is the applet's manifest id as the
+  device's runtime states it, `pocket-device` the device's id, authenticated by
+  the link's handshake. Hub drops every `pocket-…` header an applet sends.
+- **The answer is streamed to the applet as it comes**, so a service can hold a
+  request open and answer when it has news. The limits of `net.http` (link
+  specification §6.5) are the ones that apply.
+- **A redirect is not followed**, neither one a service answers nor one from a
+  public server to `companion.pocket`: the request fails.
+- **A request keeps the service in use** until its answer has been read.
+- A name no installed service has, and a service that did not start, fail the
+  request with `unavailable`.
+
+The address holds for every applet, and an applet's package declares the names
+it uses (`services` in the store's details): installing an applet does not
+install a service. **A service that keeps something per applet uses
+`pocket-applet` to tell them apart**; Hub gives every applet every address.

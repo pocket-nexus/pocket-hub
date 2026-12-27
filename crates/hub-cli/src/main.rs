@@ -3,6 +3,7 @@
 //! one or a few calls of that API.
 
 mod connect;
+mod daemon;
 mod output;
 
 use std::path::{Path, PathBuf};
@@ -13,6 +14,7 @@ use pocket_hub_api::types::*;
 use pocket_hub_api::{Client, ClientError, RpcError, methods, topics};
 use serde_json::{Value, json};
 
+use crate::daemon::DaemonCommand;
 use crate::output::Out;
 
 /// Exit statuses.
@@ -26,14 +28,10 @@ pub mod status {
     pub const UNREACHABLE: u8 = 3;
 }
 
-/// How long `shutdown` waits for the core to be gone: its links' close
-/// drain and its services' stop (5 s, then SIGTERM, 5 s, then SIGKILL) fit.
-const SHUTDOWN_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
-
 const AFTER_HELP: &str = "\
 Exit status: 0 success, 1 the operation failed, 2 a usage error, 3 no Pocket Hub core could be reached.
 
-The core (pocket-hubd) is started when none answers: $POCKET_HUBD, else the pocket-hubd next to this program.
+Every command but `daemon` starts the core (pocket-hubd) when none answers: $POCKET_HUBD, else the pocket-hubd next to this program.
 Its home is --home, else $POCKET_HUB_HOME, else ~/Library/Application Support/nexus.pocket.hub on macOS.";
 
 #[derive(Parser, Debug)]
@@ -54,6 +52,12 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
+    /// Pocket Hub as this computer's daemon: start it, stop it, start it at login.
+    #[command(after_help = "Example: pocket-hub daemon start")]
+    Daemon {
+        #[command(subcommand)]
+        command: DaemonCommand,
+    },
     /// The core: its name, home, link port and Bun.
     Status,
     /// The paired devices.
@@ -95,8 +99,6 @@ enum Command {
         #[arg(long = "topic", value_name = "TOPIC")]
         topics: Vec<String>,
     },
-    /// Stop the core: its links close, its services stop.
-    Shutdown,
 }
 
 #[derive(Subcommand, Debug)]
@@ -214,8 +216,12 @@ const DEVICE_COMMANDS: [&str; 9] = ["status", "apps", "push", "launch", "remove"
 
 #[derive(Subcommand, Debug)]
 enum ServiceCommand {
-    /// Install a service package: a folder or a .tar.gz.
-    Install { path: PathBuf },
+    /// Install a service package from this computer, npm, GitHub or an https address. Its code then runs as you, with your files and your network.
+    #[command(after_help = "Examples:\n  pocket-hub service install ./weather                              # a folder, or a .tar.gz\n  pocket-hub service install npm:@someone/weather                   # npm's latest; @1.2.3 picks a version\n  pocket-hub service install github:someone/pocket-weather/service  # a folder of a repository; #ref picks a tag, branch or commit\n  pocket-hub service install https://example.com/weather.tar.gz")]
+    Install {
+        #[arg(value_name = "PACKAGE")]
+        source: String,
+    },
     Start { id: String },
     Stop { id: String },
     Restart { id: String },
@@ -300,14 +306,16 @@ fn main() -> ExitCode {
 
 async fn run(cli: Cli, out: &Out) -> Outcome {
     let home = connect::home(cli.home.clone())?;
-    // `shutdown` never starts a core only to stop it.
-    let start = !cli.no_start && !matches!(cli.command, Command::Shutdown);
+    // Each of these says itself whether it starts the core.
+    if let Command::Daemon { command } = cli.command {
+        return daemon::run(&home, out, command).await;
+    }
     // `device` is parsed before connecting, so a usage error needs no core.
     let device = match &cli.command {
         Command::Device { args } => Some(parse_device(args)?),
         _ => None,
     };
-    let client = connect::connect(&home, start).await?;
+    let client = connect::connect(&home, !cli.no_start).await?;
     match cli.command {
         Command::Status => {
             let value = client.call(methods::STATUS, &json!({})).await?;
@@ -349,27 +357,7 @@ async fn run(cli: Cli, out: &Out) -> Outcome {
         }
         Command::Store(args) => store(&client, out, args).await,
         Command::Watch { topics } => watch(&client, out, topics).await,
-        Command::Shutdown => {
-            let value = client.call(methods::SHUTDOWN, &json!({})).await?;
-            // The answer comes before the core has stopped its links and
-            // services: it is gone when it has closed this connection and
-            // removed its socket (§1 "Starting and stopping the core").
-            let socket = pocket_hub_api::paths::socket_path(&home);
-            let gone = async {
-                client.closed().await;
-                while socket.exists() {
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                }
-            };
-            if tokio::time::timeout(SHUTDOWN_WAIT, gone).await.is_err() {
-                return Err(Failure::Other(format!(
-                    "The Pocket Hub core accepted the shutdown but had not stopped {} s later ({} is still there).",
-                    SHUTDOWN_WAIT.as_secs(),
-                    socket.display()
-                )));
-            }
-            out.result(&value, || Ok("The Pocket Hub core stopped.".into()))
-        }
+        Command::Daemon { .. } => unreachable!("handled above"),
     }
 }
 
@@ -605,8 +593,10 @@ async fn service_command(client: &Client, out: &Out, command: ServiceCommand) ->
         out.result(&value, || Ok(output::services(&[decode::<Service>(&value)?])))
     };
     match command {
-        ServiceCommand::Install { path } => {
-            let call = client.start(methods::SERVICES_INSTALL, &ServicePathParams { path: absolute(&path)? }).await?;
+        ServiceCommand::Install { source } => {
+            // Anything without one of the schemes is a path of this shell.
+            let source = if ["npm:", "github:", "https://"].iter().any(|scheme| source.starts_with(scheme)) { source } else { absolute(Path::new(&source))? };
+            let call = client.start(methods::SERVICES_INSTALL, &ServiceInstallParams { source }).await?;
             let value = call
                 .finish_with(|progress| {
                     if let Ok(progress) = serde_json::from_value::<ServiceInstallProgress>(progress) {

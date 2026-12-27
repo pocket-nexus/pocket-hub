@@ -378,6 +378,10 @@ public struct ServiceState: OpenStringEnum {
 public struct Service: Codable, Sendable, Hashable, Identifiable {
     public var id: String
     public var version: String
+    /// The name in its address, `https://companion.pocket/<http>/`.
+    public var http: String?
+    /// It runs as long as Hub does.
+    public var resident: Bool
     public var state: ServiceState
     public var pid: Int?
     public var since: EpochMilliseconds?
@@ -385,11 +389,13 @@ public struct Service: Codable, Sendable, Hashable, Identifiable {
     public var lastExit: ServiceExit?
     public var error: String?
 
-    public init(id: String, version: String, state: ServiceState, pid: Int? = nil, since: EpochMilliseconds? = nil,
+    public init(id: String, version: String, http: String? = nil, resident: Bool = false, state: ServiceState, pid: Int? = nil, since: EpochMilliseconds? = nil,
                 channels: Int = 0, lastExit: ServiceExit? = nil, error: String? = nil)
     {
         self.id = id
         self.version = version
+        self.http = http
+        self.resident = resident
         self.state = state
         self.pid = pid
         self.since = since
@@ -928,7 +934,8 @@ public struct InstallReport: Codable, Sendable, Hashable {
 // MARK: - Services results
 
 /// Progress of `services.install`: `{stage, message}`; `stage` is `runtime`
-/// while Hub downloads Bun for it, then `installing`.
+/// while Hub downloads Bun for it, `fetching` while it downloads the package,
+/// then `installing`.
 public struct ServiceInstallProgress: Codable, Sendable, Hashable {
     public var stage: String
     public var message: String?

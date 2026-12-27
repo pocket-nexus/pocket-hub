@@ -323,7 +323,7 @@ async fn the_vertical_slice_through_the_binary() {
     // --- the link-channel service, installed through the API -------------------
     let runtime: RuntimeInfo = client.call_as(methods::SERVICES_RUNTIME, &RuntimeParams::default()).await.unwrap();
     assert!(runtime.installed);
-    let mut install = client.start(methods::SERVICES_INSTALL, &ServicePathParams { path: link_channel_package().display().to_string() }).await.unwrap();
+    let mut install = client.start(methods::SERVICES_INSTALL, &ServiceInstallParams { source: link_channel_package().display().to_string() }).await.unwrap();
     let mut install_stages = Vec::new();
     while let Some(progress) = install.progress().await {
         install_stages.push(progress["stage"].as_str().unwrap().to_owned());
@@ -512,7 +512,7 @@ async fn the_vertical_slice_through_the_binary() {
     std::fs::create_dir_all(&broken).unwrap();
     std::fs::write(broken.join("pocket.service.json"), r#"{"service":1,"id":"dev.test.broken","version":"1.0.0","entry":"service.ts"}"#).unwrap();
     std::fs::write(broken.join("service.ts"), "process.exit(3);\n").unwrap();
-    client.call(methods::SERVICES_INSTALL, &ServicePathParams { path: broken.display().to_string() }).await.unwrap();
+    client.call(methods::SERVICES_INSTALL, &ServiceInstallParams { source: broken.display().to_string() }).await.unwrap();
     let error = rpc(client.call(methods::SERVICES_START, &ServiceIdParams { id: "dev.test.broken".into() }).await.unwrap_err());
     let data = error.data.unwrap();
     assert_eq!((data.kind, data.id.as_deref()), (ErrorKind::Service, Some("dev.test.broken")));
