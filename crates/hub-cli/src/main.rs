@@ -597,13 +597,22 @@ async fn service_command(client: &Client, out: &Out, command: ServiceCommand) ->
             // Anything without one of the schemes is a path of this shell.
             let source = if ["npm:", "github:", "https://"].iter().any(|scheme| source.starts_with(scheme)) { source } else { absolute(Path::new(&source))? };
             let call = client.start(methods::SERVICES_INSTALL, &ServiceInstallParams { source }).await?;
+            let bar = out.bar("Service:");
+            let mut stage = String::new();
             let value = call
                 .finish_with(|progress| {
                     if let Ok(progress) = serde_json::from_value::<ServiceInstallProgress>(progress) {
-                        out.note(&progress.message);
+                        if bar.on() {
+                            bar.set(0, None, &progress.message);
+                        } else if stage != progress.stage {
+                            out.note(&progress.message);
+                            stage = progress.stage;
+                        }
                     }
                 })
-                .await?;
+                .await;
+            bar.done();
+            let value = value?;
             out.result(&value, || {
                 let service: Service = decode(&value)?;
                 Ok(format!("Installed {} {}.", service.id, service.version))

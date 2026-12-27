@@ -105,6 +105,11 @@ pub struct Bar {
 }
 
 impl Bar {
+    /// Whether it is drawn: standard error is a terminal.
+    pub fn on(&self) -> bool {
+        self.on
+    }
+
     pub fn set(&self, done: u64, total: Option<u64>, phase: &str) {
         if !self.on {
             return;
@@ -149,7 +154,7 @@ pub fn status(hub: &HubStatus, devices: &DeviceList, services: &ServiceList) -> 
     let linked = devices.devices.iter().filter(|d| d.link.is_some()).count();
     let running = services.services.iter().filter(|d| d.state == ServiceState::Running).count();
     Ok(format!(
-        "Pocket Hub \"{}\" ({}) {}\nHome:     {}\nStarted:  {}\nLink:     {}\nBun:      {} ({})\nDevices:  {} paired, {} linked\nServices:  {} installed, {} running",
+        "Pocket Hub \"{}\" ({}) {}\nHome:     {}\nStarted:  {}\nLink:     {}\nBun:      {} ({})\nDevices:  {} paired, {} linked\nServices: {} installed, {} running",
         hub.name,
         hub.id,
         hub.version,
