@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use pocket_hub_services::{BunRuntime, Hosts, RuntimeError, SourceError, ToolError, fetch_repository, private_dir, random_hex, run_bun};
 
-pub const SHELL_COMMIT: &str = "c5987639a380bfda8e2b8583215d9bfdf3a85cf3";
+pub const SHELL_COMMIT: &str = "d8f4ef9609e7990bdb094dff59ce6628d3a5cafc";
 /// `vendor/pocketjs` of `SHELL_COMMIT`: an archive leaves submodules out.
 pub const POCKETJS_COMMIT: &str = "425b789c8603420b1a1b0941c264d84127e2e7d3";
 
